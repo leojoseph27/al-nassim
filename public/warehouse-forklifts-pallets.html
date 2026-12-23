@@ -2562,7 +2562,7 @@ setTimeout(function(){var l=document.getElementById("loading-screen");if(l){l.st
       cart = { state: { items: [], shipping: 2.5, currency: "KD" } };
     }
     if (!cart.state.items) cart.state.items = [];
-    var existing = cart.state.items.find(function (i) { return i.id === product.id; });
+    var existing = cart.state.items.find(function (i) { return (product.sku && i.sku && i.sku === product.sku) || i.id === product.id; });
     if (existing) {
       existing.quantity += 1;
     } else {
@@ -2596,9 +2596,9 @@ setTimeout(function(){var l=document.getElementById("loading-screen");if(l){l.st
       return;
     }
     var items = readWishlist();
-    var isOn = items.some(function (i) { return i.id === product.id; });
+    var isOn = items.some(function (i) { return (product.sku && i.sku && i.sku === product.sku) || i.id === product.id; });
     if (!isOn) {
-      if (!items.some(function (i) { return i.id === product.id; })) {
+      if (!items.some(function (i) { return (product.sku && i.sku && i.sku === product.sku) || i.id === product.id; })) {
         items.push({
           id: product.id, name: product.name, nameAr: product.nameAr || '', image: product.img || product.image,
           price: product.price, currency: product.currency || "KD",

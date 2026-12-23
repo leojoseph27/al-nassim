@@ -1225,7 +1225,7 @@
       isFavorite = !isFavorite;
       var items = readWishlist();
       if (isFavorite) {
-        if (!items.some(function(i) { return i.id === product.id; })) {
+        if (!items.some(function(i) { return (product.sku && i.sku && i.sku === product.sku) || i.id === product.id; })) {
           items.push({ id: product.id, name: product.name, nameAr: product.nameAr || '', image: product.img || product.image, price: product.price, currency: product.currency || 'KD', line: product.line || '', sku: product.sku || '' });
         }
         saveWishlistItems(items);
@@ -1269,7 +1269,7 @@
       var cart = {};
       try { var raw = localStorage.getItem(CART_KEY); cart = raw ? JSON.parse(raw) : { state: { items: [], shipping: 2.5, currency: 'KD' } }; if (!cart.state) cart = { state: cart }; } catch(e) { cart = { state: { items: [], shipping: 2.5, currency: 'KD' } }; }
       if (!cart.state.items) cart.state.items = [];
-      var existing = cart.state.items.find(function(i) { return i.id === product.id; });
+      var existing = cart.state.items.find(function(i) { return (product.sku && i.sku && i.sku === product.sku) || i.id === product.id; });
       if (existing) { existing.quantity += qty; } else {
         cart.state.items.push({ id: product.id, name: product.name, nameAr: product.nameAr || '', image: product.img || product.image, price: product.price, currency: product.currency || 'KD', line: product.line || '', sku: product.sku || '', quantity: qty });
       }
@@ -1292,7 +1292,7 @@
       var cart = {};
       try { var raw = localStorage.getItem(CART_KEY); cart = raw ? JSON.parse(raw) : { state: { items: [], shipping: 2.5, currency: 'KD' } }; if (!cart.state) cart = { state: cart }; } catch(e) { cart = { state: { items: [], shipping: 2.5, currency: 'KD' } }; }
       if (!cart.state.items) cart.state.items = [];
-      var existing = cart.state.items.find(function(i) { return i.id === product.id; });
+      var existing = cart.state.items.find(function(i) { return (product.sku && i.sku && i.sku === product.sku) || i.id === product.id; });
       if (existing) { existing.quantity += 1; } else {
         cart.state.items.push({ id: product.id, name: product.name, nameAr: product.nameAr || '', image: product.img || product.image, price: product.price, currency: product.currency || 'KD', line: product.line || '', sku: product.sku || '', quantity: 1 });
       }

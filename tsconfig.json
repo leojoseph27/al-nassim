@@ -31,14 +31,16 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".next-test/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-test/types/**/*.ts"
+    ".next-build-validate/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",
     "rackingpage",
     "public",
-    "code backup"
+    "code backup",
+    "_mfa-backups-2026-11-21"
   ]
 }

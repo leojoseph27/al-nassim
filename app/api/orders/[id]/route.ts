@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 import { STATUS_LABELS, calculateBillableTotals } from "@/lib/order-workflow";
-import { findOrderByAccessToken } from "@/lib/order-access";
+import { findOrderByAccessToken, logGuestOrderRead } from "@/lib/order-access";
 import type { OrderStatus } from "@prisma/client";
 import type { Prisma } from "@prisma/client";
 
@@ -85,6 +85,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         return NextResponse.json({ success: false, data: null, error: "Order not found" }, { status: 404 });
       }
     }
+    // Audit the successful guest read (best-effort; see lib/order-access.ts).
+    await logGuestOrderRead(order, "api-token");
   }
 
   return NextResponse.json({
@@ -95,7 +97,6 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         orderNumber: order.orderNumber,
         status: order.status,
         statusLabel: STATUS_LABELS[order.status as OrderStatus] ?? order.status,
-        staffNotes: order.staffNotes,
         posStatus: order.posStatus,
         customerName: order.customerName,
         customerEmail: order.customerEmail,

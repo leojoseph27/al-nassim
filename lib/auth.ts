@@ -11,6 +11,62 @@ export const SECRET: string = JWT_SECRET;
 export const COOKIE_NAME = process.env.SESSION_COOKIE_NAME || "nassim_sid";
 const SESSION_DAYS = 30;
 
+/**
+ * MFA-pending cookie: a SHORT-LIVED (5 min) signed JWT set after a valid
+ * staff/admin PASSWORD check but BEFORE OTP verification. Its role claim is
+ * deliberately "MFA_PENDING", which the edge middleware role allowlist
+ * rejects everywhere — this cookie grants access to NOTHING except
+ * /api/auth/mfa/verify|resend|backup. A fully authenticated session
+ * (nassim_sid) is created only after the OTP is verified.
+ */
+export const MFA_COOKIE_NAME = "nassim_mfa";
+const MFA_TTL_SECONDS = 5 * 60;
+const MFA_PENDING_PURPOSES = ["LOGIN", "PASSWORD_RESET"];
+
+export async function setMfaPendingCookie(
+  userId: number,
+  challengeId: string,
+  purpose: string = "LOGIN"
+): Promise<void> {
+  const token = jwt.sign(
+    { uid: userId, cid: challengeId, purpose },
+    SECRET,
+    { expiresIn: MFA_TTL_SECONDS }
+  );
+  const store = await cookies();
+  store.set(MFA_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "strict",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: MFA_TTL_SECONDS,
+  });
+}
+
+/**
+ * Verified payload of the MFA-pending cookie, or null. The `purpose` claim
+ * (LOGIN / PASSWORD_RESET) binds the cookie to one flow; NOTE: this cookie's
+ * payload deliberately carries NO role claim, so the edge middleware role
+ * allowlist rejects it everywhere by default.
+ */
+export async function getMfaPending(): Promise<{ uid: number; cid: string; purpose: string } | null> {
+  const store = await cookies();
+  const token = store.get(MFA_COOKIE_NAME)?.value;
+  if (!token) return null;
+  try {
+    const payload = jwt.verify(token, SECRET) as { uid: number; cid: string; purpose?: string };
+    if (!payload.purpose || !MFA_PENDING_PURPOSES.includes(payload.purpose)) return null;
+    return { uid: payload.uid, cid: payload.cid, purpose: payload.purpose };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearMfaPendingCookie(): Promise<void> {
+  const store = await cookies();
+  store.delete(MFA_COOKIE_NAME);
+}
+
 export async function createSession(userId: number, role: string): Promise<string> {
   const sid = randomUUID();
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);

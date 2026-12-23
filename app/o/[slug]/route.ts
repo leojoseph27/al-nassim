@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { prisma } from "@/lib/db";
 import { STATUS_LABELS, calculateBillableTotals } from "@/lib/order-workflow";
 import { verifyOrderShortSlug } from "@/lib/order-link";
+import { logGuestOrderRead } from "@/lib/order-access";
 import type { OrderStatus } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,8 @@ export async function GET(
   if (!order) {
     return new NextResponse(notFoundHtml("Order not found."), { status: 404, headers: { "content-type": "text/html; charset=utf-8" } });
   }
+  // Audit the successful guest read (best-effort; see lib/order-access.ts).
+  await logGuestOrderRead(order, "short-link");
   const payload = {
     success: true,
     data: {
@@ -41,7 +44,6 @@ export async function GET(
         orderNumber: order.orderNumber,
         status: order.status,
         statusLabel: STATUS_LABELS[order.status as OrderStatus] ?? order.status,
-        staffNotes: order.staffNotes,
         posStatus: order.posStatus,
         customerName: order.customerName,
         customerEmail: order.customerEmail,
@@ -87,13 +89,23 @@ export async function GET(
     return new NextResponse("Order page unavailable.", { status: 500 });
   }
   // <base href="/"> makes every relative asset/link in the page resolve
-  // from the site root (e.g. LOGO.png → /LOGO.png, home.html → /home.html)
+  // from the site root (e.g. LOGO.png → /LOGO.png, home5.html → /home5.html)
   // instead of under /o/ — which caused asset 404s and made normal
   // navigation hit the /o/[slug] route ("order link invalid").
   const inject = '<base href="/">' +
     "<script>window.__NASSIM_ORDER__=" + safeJson + "</script>";
   html = html.includes("<head>") ? html.replace("<head>", "<head>" + inject) : inject + html;
-  return new NextResponse(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+  // The injected payload contains full customer PII and the slug itself is an
+  // order capability: never cache the response anywhere and never let the
+  // slug leak onward via the Referer header.
+  return new NextResponse(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store, must-revalidate",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 function notFoundHtml(message: string): string {

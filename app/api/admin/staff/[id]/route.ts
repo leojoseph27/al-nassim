@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { zodMessageOr } from "@/lib/validation";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { requireAdmin, getSessionId } from "@/lib/auth";
@@ -34,7 +35,9 @@ function conflict(error: string) {
 const patchSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   email: z.string().trim().toLowerCase().email().optional(),
-  phone: z.string().trim().max(40).optional(),
+  // NOTE: phone is deliberately NOT editable here. WhatsApp MFA numbers may
+  // only change through the OTP-verified flow (POST /api/admin/staff/[id]/phone
+  // + /phone/confirm), so an unverified number can never become an MFA target.
   designation: z.string().trim().max(120).optional(),
   isActive: z.boolean().optional(),
   password: z.string().min(8).max(128).optional(),
@@ -54,7 +57,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const parsed = patchSchema.safeParse(body);
   if (!parsed.success || Object.keys(parsed.data).length === 0) {
     return NextResponse.json(
-      { success: false, data: null, error: parsed.success ? "No changes supplied" : parsed.error.issues[0]?.message ?? "Invalid input" },
+      { success: false, data: null, error: parsed.success ? "No changes supplied" : zodMessageOr(parsed.error, "Invalid input") },
       { status: 400 }
     );
   }
@@ -79,7 +82,6 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       const data: Record<string, unknown> = {};
       if (input.name !== undefined && input.name !== target.name) data.name = input.name;
       if (input.email !== undefined && input.email !== target.email) data.email = input.email;
-      if (input.phone !== undefined && input.phone !== target.phone) data.phone = input.phone;
       if (input.designation !== undefined && input.designation !== target.designation)
         data.designation = input.designation;
       if (input.isActive !== undefined && input.isActive !== target.isActive)
@@ -116,7 +118,6 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       const profileChanges: string[] = [];
       if (data.name !== undefined) profileChanges.push(`name: ${target.name} -> ${data.name}`);
       if (data.email !== undefined) profileChanges.push(`email: ${target.email} -> ${data.email}`);
-      if (data.phone !== undefined) profileChanges.push(`phone: ${target.phone} -> ${data.phone}`);
       if (data.designation !== undefined)
         profileChanges.push(`designation: ${target.designation || "(none)"} -> ${data.designation || "(none)"}`);
       if (profileChanges.length) {

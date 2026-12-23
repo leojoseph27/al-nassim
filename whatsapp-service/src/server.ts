@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "crypto";
 import QRCode from "qrcode";
 import { config } from "./config";
 import { whatsapp } from "./whatsapp";
@@ -9,10 +10,20 @@ const app = express();
 
 // ---- auth middleware -------------------------------------------------------
 
+/** Timing-safe API key comparison. Both sides are hashed with SHA-256 before
+ *  comparison so (a) equal-length buffers are guaranteed for
+ *  crypto.timingSafeEqual and (b) key length is not leaked via error timing.
+ *  Never logs or echoes either value. */
+function keysMatch(provided: string): boolean {
+  const providedHash = crypto.createHash("sha256").update(provided, "utf8").digest();
+  const expectedHash = crypto.createHash("sha256").update(config.apiKey, "utf8").digest();
+  return crypto.timingSafeEqual(providedHash, expectedHash);
+}
+
 function requireApiKey(req: express.Request, res: express.Response, next: express.NextFunction) {
   const provided =
     req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? req.header("x-api-key");
-  if (!provided || provided !== config.apiKey) {
+  if (!provided || !keysMatch(provided)) {
     return res.status(401).json({ ok: false, error: "Unauthorized" });
   }
   next();
@@ -28,10 +39,11 @@ app.get("/health", (_req, res) => {
   res.json({ ok: true, uptime: process.uptime() });
 });
 
-/** WhatsApp connection state. Unauthenticated, no sensitive data.
- *  loggedInJid is included so the Next.js proxy can show the linked phone
- *  number from this single canonical status endpoint. */
-app.get("/status", (_req, res) => {
+/** WhatsApp connection state. Requires API key: `loggedInJid` (the linked
+ *  phone number) is legitimately needed by the Next.js server-side proxy to
+ *  display connection status to staff, but must not be readable by unauthenticated
+ *  local processes or anyone who can reach the loopback port. */
+app.get("/status", requireApiKey, (_req, res) => {
   const s = whatsapp.getStatus();
   res.json({
     ok: true,

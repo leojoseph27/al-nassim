@@ -327,7 +327,8 @@ export async function GET() {
     id: o.id,
     orderNumber: o.orderNumber,
     status: o.status,
-    staffNotes: o.staffNotes,
+    // O-data-minimisation: staffNotes are internal staff/admin notes — never
+    // exposed to the account holder.
     createdAt: o.createdAt,
     currency: o.currency,
     ...calculateBillableTotals(

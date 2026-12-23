@@ -51,8 +51,9 @@ const nextConfig = {
   },
   async redirects() {
     return [
-      // index.html is retired; home.html is the single homepage.
-      { source: "/index.html", destination: "/home.html", permanent: true },
+      // index.html and home.html are retired; home5.html is the homepage.
+      { source: "/index.html", destination: "/home5.html", permanent: true },
+      { source: "/home.html", destination: "/home5.html", permanent: true },
       // Compatibility redirects for the 2026-08 storefront page renames
       // (professional hyphenated filenames). Permanent (308) so bookmarks,
       // shared links and indexed URLs keep resolving; query strings (e.g.
@@ -74,15 +75,6 @@ const nextConfig = {
   async headers() {
     const headers = [
       {
-        // Order Sent sheet (customer page + /o/{slug} short-link delivery):
-        // always revalidate so phones never render a stale cached copy after
-        // fixes to the sheet or its watermark tape.
-        source: "/((?:order-detail\\.html)|o(?:/.*)?)",
-        headers: [
-          { key: "Cache-Control", value: "no-cache, must-revalidate" },
-        ],
-      },
-      {
         // Order confirmation sheet: ONE-SHOT view. never cached and never
         // bfcache-restored — Chrome and Safari both disable the back/forward
         // cache for no-store documents, so Back/Forward can never resurrect
@@ -102,10 +94,9 @@ const nextConfig = {
         ],
       },
       {
-        // home.html is the entry page iterated on from phones — force
-        // revalidation so a stale Safari cache can never serve an old copy
-        // that predates carousel/loading fixes.
-        source: "/((?:home\\.html)?)",
+        // home5.html is the entry page iterated on from phones — force
+        // revalidation so a stale cache can never serve an old copy.
+        source: "/((?:home5\\.html)?)",
         headers: [
           { key: "Cache-Control", value: "no-cache, must-revalidate" },
         ],
@@ -165,7 +156,10 @@ const nextConfig = {
           { key: "X-Frame-Options", value: "SAMEORIGIN" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "X-DNS-Prefetch-Control", value: "on" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), browsing-topics=()" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Cross-Origin-Resource-Policy", value: "same-site" },
+          { key: "Origin-Agent-Cluster", value: "?1" },
         ],
       },
     ];
@@ -174,6 +168,20 @@ const nextConfig = {
       // builds — sending it from plain HTTP would break local HTTP access.
       headers[0].headers.push({ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" });
     }
+    // MUST come after the global catch-all block above: when several header
+    // blocks match the same path, the LAST matching block wins in Next.js.
+    // These pages carry the guest order-access token (query string) or the
+    // full order payload (/o/ injection), so their stricter headers must
+    // override the site-wide defaults.
+    headers.push({
+      source: "/((?:order-detail\\.html)|o(?:/.*)?)",
+      headers: [
+        { key: "Cache-Control", value: "no-store, must-revalidate" },
+        // Never leak the guest token (or the /o/ slug) via the Referer
+        // header when a customer navigates onward from these pages.
+        { key: "Referrer-Policy", value: "no-referrer" },
+      ],
+    });
     return headers;
   },
 };

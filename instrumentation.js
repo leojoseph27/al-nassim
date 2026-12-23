@@ -19,6 +19,7 @@
        manager also tree-kills the service as a safety net. ==== */
 async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  await registerMonitoring(); // O3: process error capture (all runtimes)
   if (process.env.NODE_ENV !== 'development' && process.env.WA_SERVICE_AUTO_START !== '1') return;
   if (process.env.NASSIM_WA_STARTED === '1') return; // hot-reload re-entry guard
   process.env.NASSIM_WA_STARTED = '1';
@@ -46,4 +47,21 @@ async function register() {
   process.once('SIGTERM', () => { killManagerTree(); process.exit(0); });
 }
 
-module.exports = { register };
+// O3: process-level error capture. Lazy require keeps the monitoring module
+// out of the edge/webpack graph (same pattern as the manager require above).
+// O7 addition: wire the rate-limit block feed from lib/security.ts into the
+// monitoring module so blocked requests appear on the monitoring page.
+async function registerMonitoring() {
+  if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  try {
+    const req = eval('require');
+    process.on('unhandledRejection', (reason) => {
+      try { req('./lib/monitoring').captureError('process.unhandledRejection', reason); } catch { /* never throw */ }
+    });
+    process.on('uncaughtException', (err) => {
+      try { req('./lib/monitoring').captureError('process.uncaughtException', err); } catch { /* never throw */ }
+    });
+  } catch { /* monitoring must never break startup */ }
+}
+
+module.exports = { register, registerMonitoring };

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { zodMessageOr } from "@/lib/validation";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
@@ -165,7 +166,7 @@ export async function POST(req: NextRequest) {
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { success: false, data: null, error: parsed.error.issues[0]?.message ?? "Invalid input" },
+      { success: false, data: null, error: zodMessageOr(parsed.error, "Invalid input") },
       { status: 400 }
     );
   }
@@ -254,7 +255,7 @@ export async function PATCH(req: NextRequest) {
   const parsed = updateSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { success: false, data: null, error: parsed.error.issues[0]?.message ?? "Invalid input" },
+      { success: false, data: null, error: zodMessageOr(parsed.error, "Invalid input") },
       { status: 400 }
     );
   }

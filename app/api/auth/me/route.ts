@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { zodMessageOr } from "@/lib/validation";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { getSessionUser, publicUser, createSession, destroySession } from "@/lib/auth";
 import { hashPassword, verifyPassword } from "@/lib/security";
+import { isMfaRole } from "@/lib/mfa";
 
 const updateSchema = z.object({
   name: z.string().min(2).max(100),
@@ -41,11 +43,18 @@ export async function PATCH(req: NextRequest) {
   const parsed = updateSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { success: false, data: null, error: parsed.error.issues[0]?.message ?? "Invalid input" },
+      { success: false, data: null, error: zodMessageOr(parsed.error, "Invalid input") },
       { status: 400 }
     );
   }
   const { name, email, phone, password, currentPassword } = parsed.data;
+
+  // SECURITY: staff/admin WhatsApp numbers are MFA factors. They can never
+  // be self-edited here — changes go through the OTP-verified flows
+  // (administrator-initiated for staff; POST /api/auth/mfa/change-phone for
+  // admins). Ignore any supplied phone for MFA roles instead of erroring so
+  // existing profile forms keep working.
+  const effectivePhone = isMfaRole(user.role) ? user.phone : phone;
 
   // Email is a privilege-sensitive field. Require the current password to be
   // re-verified before allowing a change.
@@ -88,7 +97,7 @@ export async function PATCH(req: NextRequest) {
     data: {
       name,
       email,
-      phone,
+      phone: effectivePhone,
       ...(password ? { passwordHash: await hashPassword(password) } : {}),
     },
   });

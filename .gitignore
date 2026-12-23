@@ -114,3 +114,6 @@ scripts/product-image-migration.log
 whatsapp-service/.env
 whatsapp-service/auth/
 whatsapp-service/node_modules/
+
+# Stage 2 historical archive (DB dumps, order backups, old docs — keep local only)
+/historical/

@@ -10,6 +10,7 @@
 import { prisma } from "@/lib/db";
 import { orderShortPath, customerOrderBaseUrl } from "@/lib/order-link";
 import { parsePhoneNumberFromString } from "libphonenumber-js";
+import { maskPhone } from "@/lib/security";
 
 export const SETTING_KEY = "whatsapp_automation_enabled";
 export const TEST_MODE_KEY = "whatsapp_test_mode";
@@ -499,7 +500,9 @@ export async function notifyOrder(
         action: opts.source === "auto" ? "WHATSAPP_AUTO_SENT" : "WHATSAPP_MANUAL_SENT",
         entity: "Order",
         entityId: String(orderId),
-        detail: `${full.orderNumber} | customer=+${result.customerPhone} | recipient=+${result.recipient}${result.redirected ? " (REDIRECTED, TEST MODE)" : ""} | status=SENT | messageId=${result.messageId || "-"} | at=${stamp.toISOString()}`,
+        // Phone numbers are masked before storage: audit details are readable
+        // by every ADMIN/STAFF account, so raw customer PII must not live here.
+        detail: `${full.orderNumber} | customer=${maskPhone(result.customerPhone ? "+" + result.customerPhone : order.customerPhone)} | recipient=${maskPhone(result.recipient ? "+" + result.recipient : "-")}${result.redirected ? " (REDIRECTED, TEST MODE)" : ""} | status=SENT | messageId=${result.messageId || "-"} | at=${stamp.toISOString()}`,
       },
     }).catch(() => {});
     return {
@@ -525,19 +528,19 @@ export async function notifyOrder(
       action: "WHATSAPP_AUTO_SEND_FAILED",
       entity: "Order",
       entityId: String(orderId),
-      detail: `${full.orderNumber} | customer=${result.customerPhone ? "+" + result.customerPhone : order.customerPhone || "-"} | recipient=${result.recipient || "-"} | status=FAILED | at=${stamp.toISOString()} | ${result.error}`,
+      detail: `${full.orderNumber} | customer=${maskPhone(result.customerPhone ? "+" + result.customerPhone : order.customerPhone)} | recipient=${maskPhone(result.recipient ? "+" + result.recipient : null)} | status=FAILED | at=${stamp.toISOString()} | ${result.error}`,
     },
   }).catch(() => {});
   return { result: "failed", error: result.error };
 }
 
 /** Automatic post-checkout trigger. Called once after the backend confirms
- *  order creation, with the TRUSTED public origin resolved from the
- *  customer's own checkout request (see resolvePublicOrigin — null when
- *  untrusted, then APP_BASE_URL is the fallback). Fire-and-forget by
- *  contract: NEVER throws and NEVER affects the order response — all
- *  failures land on the order as FAILED with the reason, and staff can
- *  retry from the staff page. */
+ * order creation, with the TRUSTED public origin resolved from the
+ * customer's own checkout request (see resolvePublicOrigin — null when
+ * untrusted, then APP_BASE_URL is the fallback). Fire-and-forget by
+ * contract: NEVER throws and NEVER affects the order response — all
+ * failures land on the order as FAILED with the reason, and staff can
+ * retry from the staff page. */
 export async function autoNotifyAfterOrder(orderId: number, requestOrigin?: string | null): Promise<void> {
   try {
     await notifyOrder(orderId, { actorId: null, source: "auto", requestOrigin: requestOrigin || undefined });
@@ -549,5 +552,83 @@ export async function autoNotifyAfterOrder(orderId: number, requestOrigin?: stri
         data: { whatsappStatus: "FAILED", whatsappError: "Auto notification crashed: " + String((e as Error)?.message || e) },
       });
     } catch { /* order may not exist — nothing to record */ }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* MFA OTP delivery (staff/admin second factor)                        */
+/* ------------------------------------------------------------------ */
+
+export type MfaOtpResult =
+  | { ok: true; recipient: string; redirected: boolean; testMode: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Deliver a login/MFA OTP through the EXISTING Baileys service — same
+ * connection, same /send-message endpoint, same API key as order messages.
+ * Recipient policy mirrors resolveRecipient(): while TEST MODE is on, the
+ * OTP goes to the testing allowlist (never to a real staff member by
+ * accident during development); with TEST MODE off it goes ONLY to the
+ * number the server chose (the account's registered phone) — the client
+ * can never influence the destination.
+ *
+ * SECURITY: the code itself is passed in and embedded in the message, but
+ * is never returned, logged or audited — audit detail records only the
+ * masked recipient.
+ */
+export async function sendMfaOtp(
+  challengeId: string,
+  code: string,
+  destinationPhone: string,
+  purpose: string
+): Promise<MfaOtpResult> {
+  if (!serviceConfigured()) {
+    return { ok: false, error: "WhatsApp service is not configured on the server" };
+  }
+  const recipientPhone = normalizeCustomerPhone(destinationPhone);
+  if (!recipientPhone) {
+    return { ok: false, error: "Registered WhatsApp number is not a valid international number" };
+  }
+  // TEST MODE allowlist — identical policy to order notifications.
+  const testMode = await isTestModeEnabled();
+  let recipient = recipientPhone;
+  let redirected = false;
+  if (testMode) {
+    const allowed = testRecipients();
+    redirected = allowed.indexOf(recipientPhone) === -1;
+    if (redirected) recipient = primaryTestRecipient();
+  }
+
+  const message =
+    "AL-NASSIM verification code: " + code + "\n\n" +
+    RLM + "رمز التحقق الخاص بك في النسيم: " + code + RLM + "\n\n" +
+    "Valid for 5 minutes. Never share this code. | صالح لمدة 5 دقائق. لا تشارك هذا الرمز مع أي شخص.";
+
+  try {
+    const r = await serviceFetch("/send-message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phone: recipient, message, idempotencyKey: `mfa-otp-${challengeId}` }),
+    });
+    if (r.ok && r.body && (r.body.delivered || r.body.idempotentReplay)) {
+      await prisma.auditLog.create({
+        data: {
+          actorId: null,
+          action: "MFA_OTP_SENT",
+          entity: "User",
+          entityId: challengeId,
+          detail: `purpose=${purpose} | recipient=${maskPhone("+" + recipient)}${redirected ? " (REDIRECTED, TEST MODE)" : ""}`,
+        },
+      }).catch(() => {});
+      return { ok: true, recipient, redirected, testMode };
+    }
+    const code2 = r.body?.error || "UNKNOWN_ERROR";
+    const map: Record<string, string> = {
+      NOT_CONNECTED: "WhatsApp is not connected. Contact an administrator.",
+      INVALID_PHONE: "Registered WhatsApp number is invalid.",
+    };
+    return { ok: false, error: map[code2] || "Could not deliver the verification code. Try again shortly." };
+  } catch {
+    return { ok: false, error: "WhatsApp service is unreachable. Try again shortly." };
   }
 }

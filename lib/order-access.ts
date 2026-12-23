@@ -43,3 +43,34 @@ export async function findOrderByAccessToken(
     include,
   });
 }
+
+/**
+ * Guest order-detail read audit (privacy-preserving).
+ *
+ * Records a successful guest order-detail read via the capability-token or
+ * signed-short-link mechanism. Logged fields are strictly minimal:
+ * order id, order number and the access route category. NEVER logged:
+ * the raw token or its hash, customer PII, request bodies, IPs, session ids.
+ *
+ * Policy: BEST-EFFORT. A failed audit write is swallowed so it can never
+ * alter the guest response, leak DB errors, or turn an unauthorized request
+ * into an authorized one. Audit completeness is therefore not guaranteed.
+ */
+export async function logGuestOrderRead(
+  order: { id: number; orderNumber: string },
+  via: "api-token" | "short-link"
+): Promise<void> {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        actorId: null,
+        action: "GUEST_ORDER_DETAIL_READ",
+        entity: "Order",
+        entityId: String(order.id),
+        detail: `number=${order.orderNumber} | via=${via}`,
+      },
+    });
+  } catch {
+    /* best-effort: never affect the guest response */
+  }
+}

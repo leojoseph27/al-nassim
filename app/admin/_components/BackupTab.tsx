@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /* Backup & Restore (ADMIN only tab).
    Four independent actions: download the products ZIP, download the orders
@@ -260,6 +260,8 @@ export function BackupTab() {
         </p>
       </div>
 
+      <BackupAutomationCard />
+
       {message && (
         <div className={`text-sm rounded-md p-3 ${message.kind === "ok" ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>
           {message.text}
@@ -268,6 +270,153 @@ export function BackupTab() {
 
       {panel("products", "Product backups", "Archive: products.json (every stored field + colour/size/gallery/custom-value/related/stock relations), manifest.json and the images/ directory with the real image files.")}
       {panel("orders", "Order backups", "Archive: orders.json (every stored field, historical item price snapshots, status history, token-hash security rows) and manifest.json.")}
+    </div>
+  );
+}
+
+/* -------------------- Automatic DB backup toggle -------------------- */
+
+interface TaskInfo {
+  state: string;
+  enabled: boolean;
+  lastRunTime: string;
+  lastTaskResult: string;
+  nextRunTime: string;
+  triggerTime: string;
+}
+
+/**
+ * Enable/disable the EXISTING "AL-NASSIM Daily DB Backup" Windows scheduled
+ * task (daily 03:30 encrypted pg_dump). The toggle flips only the task's
+ * Enabled flag — schedule, script, encryption and archives are untouched.
+ * Every change is confirmed server-side and written to the AuditLog.
+ */
+function BackupAutomationCard() {
+  const [info, setInfo] = useState<TaskInfo | null>(null);
+  const [time, setTime] = useState("");
+  const [savingTime, setSavingTime] = useState(false);
+  const [lastBackup, setLastBackup] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [toggleError, setToggleError] = useState("");
+
+  const load = useCallback(() => {
+    setLoadError("");
+    fetch("/api/admin/backup-automation", { credentials: "same-origin", cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.success && d.data) {
+          setInfo({ state: d.data.state, enabled: d.data.enabled, lastRunTime: d.data.lastRunTime, lastTaskResult: d.data.lastTaskResult, nextRunTime: d.data.nextRunTime, triggerTime: d.data.triggerTime || "" });
+          setTime(d.data.triggerTime || "");
+          setLastBackup(d.data.lastBackup || "");
+        } else setLoadError(d.error || "Failed to read the backup task status.");
+      })
+      .catch(() => setLoadError("Network error while reading the backup task status."));
+  }, []);
+
+  useEffect(load, [load]);
+
+  async function saveTime() {
+    if (savingTime) return;
+    setSavingTime(true);
+    setNotice("");
+    setToggleError("");
+    try {
+      const res = await fetch("/api/admin/backup-automation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ time }),
+      });
+      const d = await res.json();
+      if (d.success) {
+        setNotice(`Daily backup time set to ${time}.`);
+        load();
+      } else setToggleError(d.error || "Could not change the backup time.");
+    } catch { setToggleError("Network error."); }
+    finally { setSavingTime(false); }
+  }
+
+  function toggle() {
+    if (!info || busy) return;
+    const enabling = !info.enabled;
+    if (!confirm(enabling
+      ? "Re-enable the automatic daily database backup task (daily 03:30, encrypted, with verification)?"
+      : "Disable the automatic daily database backup? No new automatic backups will be made until it is re-enabled.")) return;
+    setBusy(true);
+    setNotice("");
+    setToggleError("");
+    fetch("/api/admin/backup-automation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ enabled: enabling }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.success) setNotice(enabling ? "Automatic backup ENABLED." : "Automatic backup DISABLED.");
+        else setToggleError(d.error || "Operation failed.");
+        load();
+      })
+      .catch(() => setToggleError("Network error."))
+      .finally(() => setBusy(false));
+  }
+
+  const lastResultOk = info?.lastTaskResult === "0";
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <span className="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-blue-600/10 text-lg" aria-hidden>🗄️</span>
+          <div className="min-w-0">
+            <h3 className="font-semibold text-gray-900">Automatic Database Backup</h3>
+            <p className="text-sm text-gray-500 mt-1">
+              Daily automatic encrypted (AES-256-GCM) full-database backup with verification. Disabling stops new
+              automatic backups — existing encrypted archives are never touched.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={info?.enabled === true}
+          disabled={busy || !info}
+          onClick={toggle}
+          className={`relative inline-flex flex-none h-7 w-12 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-50 ${
+            info?.enabled ? "bg-green-600" : "bg-gray-300"
+          }`}
+        >
+          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${info?.enabled ? "translate-x-6" : "translate-x-1"}`} />
+        </button>
+      </div>
+
+      {loadError && <p className="mt-3 text-sm text-red-600">{loadError}</p>}
+      {toggleError && <p className="mt-3 text-sm text-red-600">{toggleError}</p>}
+      {notice && <p className="mt-3 text-sm text-green-600">{notice}</p>}
+      {info && (
+        <div className="mt-3 text-sm text-gray-600 space-y-0.5">
+          <p>Task state: <span className="font-semibold text-gray-800">{info.enabled ? "Enabled" : "Disabled"}</span></p>
+          <p>
+            Last run: <span className="text-gray-800">{info.lastRunTime || "never"}</span> — result{" "}
+            <span className={`font-semibold ${lastResultOk ? "text-green-700" : "text-red-600"}`}>{info.lastTaskResult || "?"}</span>
+            {info.lastTaskResult !== "0" && <span className="text-red-600"> (check backup.log)</span>}
+          </p>
+          <p>Next run: <span className="text-gray-800">{info.nextRunTime || "—"}</span></p>
+          <div className="flex items-center gap-2 pt-1">
+            <label htmlFor="backup-time" className="text-sm text-gray-600">Daily backup time:</label>
+            <input id="backup-time" type="time" value={time} onChange={(e) => setTime(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white text-gray-900" />
+            <button type="button" onClick={saveTime} disabled={savingTime || !time || time === info.triggerTime}
+              className="px-3 py-1.5 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
+              {savingTime ? "Saving…" : "Set time"}
+            </button>
+            {info.triggerTime && <span className="text-xs text-gray-400">current: {info.triggerTime}</span>}
+          </div>
+          {lastBackup && <p className="text-xs text-gray-400 break-all">Last log: {lastBackup}</p>}
+        </div>
+      )}
     </div>
   );
 }

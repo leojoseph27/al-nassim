@@ -96,7 +96,7 @@ From `tsconfig.json`:
 | Feature | Implementation |
 |---|---|
 | `rewrites` | `{ source: "/", destination: "/index.html" }` — homepage serves static HTML |
-| `redirects` | `/home.html`, `/house_temp.html`, `/dummy12.html`, `/code.html`, `/code_temp.html` → `/index.html` (or `/houseware.html`) |
+ `redirects` | (updated 25 Nov) `/index.html` + `/home.html` → `/home5.html` (homepage); plus legacy page-rename redirects → hyphenated names |
 | `headers` | `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` on all routes |
 | `images` | ❌ Next.js Image optimization not configured |
 | `experimental` | none |

@@ -35,7 +35,7 @@
            display:none there and the engine never starts. */
         "@media (min-width: 768px) and (orientation: landscape){#nassim-secondary-nav.h5conv .nssn-track{animation:none !important;direction:ltr !important;}#nassim-secondary-nav.h5conv .nssn-unit{margin:0 !important;}}",
         "html.dark #home5-secondary-nav{background:#0a0f14;border-bottom-color:rgba(255,255,255,0.08);}",
-        /* MOBILE white bar: the SAME seamless looping technique as home.html
+        /* MOBILE white bar: the SAME seamless looping technique as home5.html
            (assets/js/secondary-nav.js) — TWO identical units, gap =
            animationWidth − unitWidth on the first unit, track advances by
            exactly ONE segment (unit + gap) per iteration → pixel-identical
@@ -108,7 +108,7 @@
             bar.style.top = Math.max(0, top - 1) + "px";
         }
 
-        /* MOBILE loop: the home.html technique — exactly TWO identical units,
+        /* MOBILE loop: the home5.html technique — exactly TWO identical units,
            gap = animationWidth − unitWidth on the first unit, loop distance
            = unit + gap, pixel-identical wrap, at most ONE unit visible,
            60px/s. (Desktop glass bar is untouched — this bar is mobile-only.) */

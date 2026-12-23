@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { hashPassword } from "@/lib/security";
+import { hashPassword, rateLimit, getClientIp } from "@/lib/security";
 import { createHash } from "node:crypto";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +33,17 @@ export async function POST(req: NextRequest) {
   }
 
   const { token, password, confirm } = parsed.data;
+
+  // O7: brute-force guard on token submission (per IP). Tokens are 256-bit
+  // and single-use, so this is defence-in-depth against flooding only.
+  const xf = getClientIp(req);
+  const rlReset = rateLimit(`pwreset-reset:${xf}`, { max: 10, windowMs: 10 * 60_000 });
+  if (!rlReset.allowed) {
+    return NextResponse.json(
+      { success: false, data: null, error: "Too many requests. Please try again later." },
+      { status: 429, headers: { "Retry-After": String(Math.ceil(rlReset.retryAfterMs / 1000)) } }
+    );
+  }
 
   if (password !== confirm) {
     return NextResponse.json({ success: false, data: null, error: "Passwords do not match" }, { status: 400 });

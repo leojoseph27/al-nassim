@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { hashPassword } from "@/lib/security";
-import { rateLimit } from "@/lib/security";
+import { rateLimit, getClientIp } from "@/lib/security";
 import { sendPasswordResetEmail } from "@/lib/email";
 import { randomBytes, createHash } from "node:crypto";
 
@@ -21,7 +21,7 @@ const schema = z.object({
  */
 export async function POST(req: NextRequest) {
   // Rate limit: 3 requests per 10 minutes per IP
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(req);
   const rl = rateLimit(`pwreset:${ip}`, { max: 3, windowMs: 10 * 60 * 1000 });
   if (!rl.allowed) {
     return NextResponse.json(

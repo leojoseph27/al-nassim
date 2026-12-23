@@ -5,8 +5,6 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
 }
 
 enum PurchaseMode {
@@ -455,6 +453,12 @@ model User {
   wishlist        WishlistItem[]
   cartItems       CartItem[]
   passwordTokens  PasswordResetToken[]
+  mfaChallenges   MfaChallenge[]
+  mfaBackupCodes  MfaBackupCode[]
+  mfaResetTokens  MfaResetToken[]
+  /// When the current User.phone was verified through a WhatsApp OTP
+  /// (staff/admin MFA enrolment). Null = never verified (customers).
+  phoneVerifiedAt DateTime?
   createdAt       DateTime              @default(now())
   updatedAt    DateTime   @updatedAt
 }
@@ -468,6 +472,63 @@ model Session {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+/* ------------------------------------------------------------------ */
+/* WhatsApp OTP MFA (staff/admin second factor)                        */
+/* ------------------------------------------------------------------ */
+
+/// One WhatsApp OTP challenge for a staff/admin account. purpose is
+/// "LOGIN" (second factor after password) or "PHONE_CHANGE" (verifying a
+/// newly registered/changed number before it is saved on the User).
+/// The OTP itself is never stored — only its HMAC-SHA256 hash.
+model MfaChallenge {
+  id          String    @id @default(uuid())
+  userId      Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose     String
+  /// Destination number for PHONE_CHANGE challenges (E.164 digits, no +).
+  /// LOGIN challenges always target the user's current registered phone.
+  targetPhone String    @default("")
+  otpHash     String
+  expiresAt   DateTime
+  attempts    Int       @default(0)
+  consumedAt  DateTime?
+  /// Last OTP send for this challenge — enforces the 60s resend cooldown.
+  lastSentAt  DateTime  @default(now())
+  createdAt   DateTime  @default(now())
+
+  @@index([userId, purpose, consumedAt])
+}
+
+/// One-time ADMIN recovery codes (hashed with SHA-256). Shown once at
+/// enrolment/regeneration; staff accounts never receive backup codes.
+model MfaBackupCode {
+  id        String    @id @default(uuid())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, usedAt])
+}
+
+/// Single-use staff MFA reset token (hash stored) issued by an
+/// administrator: lets a staff member who lost their WhatsApp number set a
+/// new one after re-entering their password and verifying the new number
+/// by OTP. Expires after 15 minutes.
+model MfaResetToken {
+  id              String    @id @default(uuid())
+  userId          Int
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash       String    @unique
+  expiresAt       DateTime
+  usedAt          DateTime?
+  createdByAdminId Int
+  createdAt       DateTime  @default(now())
+
+  @@index([userId, usedAt])
 }
 
 model CartItem {

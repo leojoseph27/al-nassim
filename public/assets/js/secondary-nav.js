@@ -107,7 +107,7 @@
         var bar = document.createElement("div");
         bar.id = BAR_ID;
         /* Arabic mirror mode (page opt-in via window.NASSIM_SECONDARY_NAV_
-           ARABIC_MIRROR + active lang-ar, e.g. home.html): the announcement
+           ARABIC_MIRROR + active lang-ar, e.g. home5.html): the announcement
            reads "التوصيل مجاني", travels RIGHT → LEFT, and the fixed pill
            sits on the LEFT. English pages are completely unaffected. */
         var mirror = window.NASSIM_SECONDARY_NAV_ARABIC_MIRROR &&

@@ -512,12 +512,16 @@ export function ProductsTab({ onDirtyChange }: { onDirtyChange?: (dirty: boolean
     setAddingMaster(false);
   }
 
+  // "" / "active" = visible products only (hidden never collide with the main
+  // list); "hidden" = hidden-only view (Delete = hide; un-hide from there).
   const filtered = products.filter(
     (p) =>
-      (!statusFilter || (statusFilter === "active" ? p.isActive : !p.isActive)) &&
+      (statusFilter === "hidden" ? !p.isActive : p.isActive) &&
       (!query || p.name.toLowerCase().includes(query.toLowerCase()) || (p.nameAr ?? "").toLowerCase().includes(query.toLowerCase()) || p.slug.includes(query.toLowerCase()) || p.sku.toLowerCase().includes(query.toLowerCase()))
   );
   const hiddenCount = products.filter((p) => !p.isActive).length;
+  const visibleCount = products.length - hiddenCount;
+  const hiddenView = statusFilter === "hidden";
 
   // Client-side pagination (the whole catalog is already loaded for search);
   // 20 rows per page keeps the list scannable. Changing the search or the
@@ -875,15 +879,28 @@ export function ProductsTab({ onDirtyChange }: { onDirtyChange?: (dirty: boolean
         <div className="flex flex-wrap items-center gap-2">
           <input value={query} onChange={(e) => changeQuery(e.target.value)} placeholder="Search name, slug, SKU…" className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-64" />
           <select
-            value={statusFilter}
-            onChange={(e) => changeStatusFilter(e.target.value)}
+            value={statusFilter === "hidden" ? "" : statusFilter}
+            onChange={(e) => changeStatusFilter(e.target.value === "hidden" ? "" : e.target.value)}
             aria-label="Filter by visibility"
-            className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+            disabled={hiddenView}
+            className={`border rounded-lg px-3 py-2 text-sm ${hiddenView ? "bg-gray-100 text-gray-400 border-gray-200" : "bg-white border-gray-300"}`}
           >
-            <option value="">All products ({products.length})</option>
-            <option value="active">Active ({products.length - hiddenCount})</option>
-            <option value="hidden">Hidden ({hiddenCount})</option>
+            <option value="">All products ({visibleCount})</option>
+            <option value="active">Active ({visibleCount})</option>
           </select>
+          <button
+            type="button"
+            onClick={() => changeStatusFilter(hiddenView ? "" : "hidden")}
+            aria-pressed={hiddenView}
+            title={hiddenView ? "Showing hidden products — click to return to visible products" : "Show only hidden products"}
+            className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-colors ${
+              hiddenView
+                ? "bg-amber-500 border-amber-500 text-white hover:bg-amber-600"
+                : "bg-white border-gray-300 text-gray-700 hover:bg-gray-100"
+            }`}
+          >
+            🙈 Hidden products ({hiddenCount})
+          </button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button

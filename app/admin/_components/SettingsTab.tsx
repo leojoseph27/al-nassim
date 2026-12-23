@@ -178,6 +178,89 @@ export function SettingsTab() {
           </p>
         )}
       </div>
+
+      <BackupCodesCard />
+    </div>
+  );
+}
+
+/**
+ * Administrator backup codes — one-time recovery codes for signing in when
+ * the registered WhatsApp number is unavailable. Codes are stored hashed on
+ * the server and shown exactly once at generation; regeneration invalidates
+ * all previously unused codes.
+ */
+function BackupCodesCard() {
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  const [confirming, setConfirming] = useState(false);
+
+  function regenerate() {
+    setConfirming(false);
+    setBusy(true);
+    setError("");
+    fetch("/api/auth/mfa/backup/regenerate", { method: "POST", credentials: "same-origin" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.success && d.data?.backupCodes) setCodes(d.data.backupCodes);
+        else setError(d.error || "Regeneration failed");
+      })
+      .catch(() => setError("Network error"))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <span className="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-blue-600/10 text-lg" aria-hidden>🔐</span>
+          <div className="min-w-0">
+            <h2 className="font-semibold text-gray-900">MFA Backup Codes (administrators)</h2>
+            <p className="text-sm text-gray-500 mt-1">
+              One-time codes used to sign in if your registered WhatsApp number is unavailable. If you have no
+              unused codes left, generate a fresh set — older unused codes become invalid.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setConfirming(true)}
+          className="flex-none bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold uppercase tracking-widest px-4 py-2 rounded-lg disabled:opacity-50"
+        >
+          Regenerate
+        </button>
+      </div>
+
+      {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+      {codes && (
+        <div className="mt-4">
+          <p className="text-sm text-amber-700 font-semibold mb-2">
+            Save these now — they are shown only once and cannot be retrieved later.
+          </p>
+          <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 font-mono text-sm text-gray-800 grid grid-cols-2 gap-1.5">
+            {codes.map((c) => <span key={c}>{c}</span>)}
+          </div>
+          <button
+            type="button"
+            onClick={() => { navigator.clipboard?.writeText(codes.join("\n")); setCopied(true); }}
+            className="mt-2 text-xs font-semibold text-blue-700 hover:underline"
+          >
+            {copied ? "Copied ✓" : "Copy codes"}
+          </button>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirming}
+        title="Regenerate backup codes?"
+        body="A new set of one-time codes will be generated and shown once. Any previously generated codes that were not yet used become permanently invalid."
+        confirmLabel="Regenerate"
+        onConfirm={regenerate}
+        onCancel={() => setConfirming(false)}
+      />
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { zodMessageOr } from "@/lib/validation";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
-import { hashPassword } from "@/lib/security";
+import { hashPassword, maskEmail } from "@/lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -82,7 +83,10 @@ export async function GET(req: NextRequest) {
 const createSchema = z.object({
   name: z.string().trim().min(2).max(120),
   email: z.string().trim().toLowerCase().email(),
-  phone: z.string().trim().max(40).optional().default(""),
+  // NOTE: no phone here. The WhatsApp MFA number is registered separately
+  // through the OTP-verified flow (POST /api/admin/staff/[id]/phone), so a
+  // staff account can never start with an unverified MFA number. Until a
+  // number is registered the account cannot sign in (login returns 403).
   password: z.string().min(8).max(128), // hashed server-side; never stored or logged raw
   designation: z.string().trim().max(120).optional().default(""),
   isActive: z.boolean().optional().default(true),
@@ -96,11 +100,11 @@ export async function POST(req: NextRequest) {
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { success: false, data: null, error: parsed.error.issues[0]?.message ?? "Invalid input" },
+      { success: false, data: null, error: zodMessageOr(parsed.error, "Invalid input") },
       { status: 400 }
     );
   }
-  const { name, email, phone, password, designation, isActive } = parsed.data;
+  const { name, email, password, designation, isActive } = parsed.data;
 
   const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   if (existing) {
@@ -117,7 +121,6 @@ export async function POST(req: NextRequest) {
       data: {
         name,
         email,
-        phone,
         designation,
         role: "STAFF",
         isActive,
@@ -134,7 +137,7 @@ export async function POST(req: NextRequest) {
         action: "STAFF_CREATE",
         entity: "User",
         entityId: String(user.id),
-        detail: `email=${email}; designation=${designation || "(none)"}`,
+        detail: `email=${maskEmail(email)}; designation=${designation || "(none)"}`,
       },
     });
     return user;

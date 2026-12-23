@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import jwt from "jsonwebtoken";
+// (jsonwebtoken is no longer imported here: the edge runtime cannot execute
+// it, and the unsigned-decode fallback it served was removed — the gate now
+// verifies HS256 signatures with Web Crypto only, and fails closed.)
 
 /**
  * Edge middleware — runs before every matched request.
@@ -42,10 +44,28 @@ function rateLimit(key: string, max: number, windowMs: number): { allowed: boole
   return { allowed: true, retryAfterMs: 0 };
 }
 
+/** Plausible IPv4/IPv6 check so forged/garbage XFF values cannot be used as
+ *  a rate-limit identity. Mirrors lib/security.ts isPlausibleIp. */
+function plausibleIp(value: string): boolean {
+  if (!value) return false;
+  if (value === "::1" || value === "unknown") return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) {
+    return value.split(".").every((o) => Number(o) <= 255);
+  }
+  return /^[0-9a-f:]+$/i.test(value) && value.includes(":") && value.length <= 45;
+}
+
 function clientIp(req: NextRequest): string {
+  // Prefer the platform-set x-real-ip (trusted proxy contract on Vercel);
+  // fall back to a validated left-most x-forwarded-for entry (local dev).
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  if (realIp && plausibleIp(realIp)) return realIp;
   const xff = req.headers.get("x-forwarded-for");
-  if (xff) return xff.split(",")[0]?.trim() ?? "unknown";
-  return req.headers.get("x-real-ip")?.trim() ?? "unknown";
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first && plausibleIp(first)) return first;
+  }
+  return "unknown";
 }
 
 /* ------------------------------------------------------------------ */
@@ -57,7 +77,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "X-Frame-Options": "SAMEORIGIN",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-DNS-Prefetch-Control": "on",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), browsing-topics=()",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "X-XSS-Protection": "1; mode=block",
 };
 
@@ -130,30 +150,19 @@ async function verifyJwtEdge(token: string): Promise<{ role?: string } | null> {
 /**
  * Page-gate role check. SECURITY: the signed token is VERIFIED whenever
  * JWT_SECRET is available — a forged unsigned JWT with an admin role
- * claim must never pass the gate. The unsigned jwt.decode fallback exists
- * only for the documented dev edge case where the secret is not propagated
- * to the edge runtime; the real enforcement (signature + DB session check)
- * always happens in every API route via requireStaff()/requireAdmin(),
- * so this gate remains defence-in-depth, not the authority.
+ * claim must never pass the gate. If JWT_SECRET is NOT available in this
+ * runtime the gate FAILS CLOSED (redirect to login): every API route also
+ * requires the secret, so a secret-less runtime cannot serve any
+ * authenticated functionality anyway — there is nothing to fall back to.
  */
 async function hasRoleToken(token: string | undefined, allowed: (string | undefined)[]): Promise<boolean> {
   if (!token) return false;
-  if (JWT_SECRET) {
-    const payload = await verifyJwtEdge(token);
-    // Invalid signature/expired/malformed — reject outright. Never fall back
-    // to an unsigned decode when the secret is available: that would let a
-    // forged token through.
-    if (!payload) return false;
-    return allowed.includes(payload.role);
-  }
-  // No secret in this runtime (dev edge case): fall back to the unsigned
-  // claim. API routes still fully verify before doing anything sensitive.
-  try {
-    const decoded = jwt.decode(token) as { role?: string } | null;
-    return !!decoded && allowed.includes(decoded.role);
-  } catch {
-    return false;
-  }
+  if (!JWT_SECRET) return false;
+  const payload = await verifyJwtEdge(token);
+  // Invalid signature/expired/malformed — reject outright. Never fall back
+  // to an unsigned decode: that would let a forged token through.
+  if (!payload) return false;
+  return allowed.includes(payload.role);
 }
 
 async function isAdminToken(token: string | undefined): Promise<boolean> {
@@ -181,7 +190,7 @@ export async function middleware(req: NextRequest) {
   //    API routes under /api/admin/* enforce their own requireStaff()/
   //    requireAdmin() gates; this protects the page chrome from rendering
   //    for unauthenticated users. Allow the login page itself to pass through.
-  if (pathname.startsWith("/admin") && pathname !== "/admin/login") {
+  if (pathname.startsWith("/admin") && pathname !== "/admin/login" && pathname !== "/admin/forgot-password") {
     const token = req.cookies.get(COOKIE_NAME)?.value;
     if (!(await isAdminToken(token))) {
       const loginUrl = req.nextUrl.clone();
@@ -222,6 +231,25 @@ export async function middleware(req: NextRequest) {
     }
   }
 
+  // 2a. Rate limit the WhatsApp OTP MFA endpoints (verify / resend / backup
+  //     code) and the WhatsApp password-recovery endpoints (request / verify /
+  //     resend). Tighter per-IP limit: these guard the second factor and the
+  //     recovery flow itself.
+  if (
+    pathname === "/api/auth/mfa/verify" ||
+    pathname === "/api/auth/mfa/resend" ||
+    pathname === "/api/auth/mfa/backup" ||
+    pathname === "/api/auth/password-reset/whatsapp/request" ||
+    pathname === "/api/auth/password-reset/whatsapp/verify" ||
+    pathname === "/api/auth/password-reset/whatsapp/resend"
+  ) {
+    const ip = clientIp(req);
+    const result = rateLimit(`${ip}:${pathname}`, 10, 60_000); // 10 req / minute / IP / endpoint
+    if (!result.allowed) {
+      return jsonError(429, "Too many requests. Please try again later.", result.retryAfterMs / 1000);
+    }
+  }
+
   // 2b. CSRF defence-in-depth: state-changing API calls must originate from
   //     this site. The session cookie is SameSite=Strict (the primary CSRF
   //     mitigation — see docs/SECURITY-NOTES.md); this Origin check adds a
@@ -249,10 +277,55 @@ export async function middleware(req: NextRequest) {
     }
   }
 
-  // 3. Apply security headers to every response.
+  // 2c. Request-body size guard (host-independent: works on Vercel AND a
+  //     self-hosted server where no platform limit exists). Content-Length is
+  //     checked at the edge before any body is processed. Chunked/absent
+  //     Content-Length cannot be verified here — the route handlers keep
+  //     their own server-side size checks (upload 8 MB, restore 4 MB/chunk).
+  if (pathname.startsWith("/api/")) {
+    const declared = Number(req.headers.get("content-length") || 0);
+    const limits: [RegExp, number][] = [
+      [/^\/api\/admin\/upload/, 10 * 1024 * 1024], // images (route enforces 8 MB)
+      [/^\/api\/admin\/restore\//, 6 * 1024 * 1024], // 4 MB chunks + overhead
+    ];
+    const max = limits.find(([re]) => re.test(pathname))?.[1] ?? 256 * 1024;
+    if (declared > max) {
+      return jsonError(413, "Request body too large.");
+    }
+  }
+
+  // 2d. Public read API flood guard (catalog/products power the storefront —
+  //     generous cap stops scraping/enumeration floods without affecting
+  //     normal shoppers: a real visitor generates a handful of requests).
+  if (
+    pathname === "/api/catalog" ||
+    pathname === "/api/products" ||
+    pathname.startsWith("/api/products/") ||
+    pathname === "/api/categories"
+  ) {
+    const ip = clientIp(req);
+    const result = rateLimit(`public-read:${ip}`, 120, 60_000); // 120 req / min / IP across read APIs
+    if (!result.allowed) {
+      return jsonError(429, "Too many requests. Please try again later.", result.retryAfterMs / 1000);
+    }
+  }
+
+  // 3. Apply security headers to every response. Middleware response headers
+  //     take precedence over next.config.mjs headers, so the Referrer-Policy is
+  //     decided HERE per path: guest-token pages (order-detail.html and the /o/
+  //     signed short links) must never emit a Referer, other paths keep the
+  //     site-wide default. Cache-Control: every API response is marked
+  //     no-store (O-request-filtering: private API responses must never be
+  //     cached and served to another visitor; static HTML cache rules are
+  //     unchanged and remain in next.config.mjs).
   const res = NextResponse.next();
+  const p = req.nextUrl.pathname;
+  if (p.startsWith("/api/")) {
+    res.headers.set("Cache-Control", "no-store");
+  }
+  const isTokenPage = p === "/order-detail.html" || p === "/o" || p.startsWith("/o/");
   for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
-    res.headers.set(key, value);
+    res.headers.set(key, key === "Referrer-Policy" ? (isTokenPage ? "no-referrer" : value) : value);
   }
   return res;
 }

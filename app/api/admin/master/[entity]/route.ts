@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { zodMessageOr } from "@/lib/validation";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
@@ -167,7 +168,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ent
   const parsed = cfg.schema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { success: false, data: null, error: parsed.error.issues[0]?.message ?? "Invalid input" },
+      { success: false, data: null, error: zodMessageOr(parsed.error, "Invalid input") },
       { status: 400 }
     );
   }
@@ -192,7 +193,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ent
       action: "MASTER_CREATE",
       entity: cfg.model as string,
       entityId: String((created as { id: number }).id),
-      detail: parsed.data.slug,
+      detail: String(parsed.data.slug ?? ""),
     },
   });
   return NextResponse.json({ success: true, data: { item: created }, error: null });

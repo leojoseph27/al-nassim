@@ -230,7 +230,7 @@ export default function AdminApp({ initialTab }: { initialTab: Tab }) {
   }
 
   if (authState === "loading") {
-    return <div className="min-h-screen flex items-center justify-center text-gray-500">Loading admin panel…</div>;
+    return <div className="min-h-screen bg-gray-50 flex items-center justify-center text-gray-500">Loading admin panel…</div>;
   }
   if (authState === "denied") {
     return (
@@ -243,7 +243,7 @@ export default function AdminApp({ initialTab }: { initialTab: Tab }) {
         <a href="/admin/login" className="mt-2 px-6 py-3 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700 transition-colors">
           Go to Admin Login
         </a>
-        <a href="/home.html" className="text-gray-400 text-xs hover:text-gray-600 mt-2">← Back to Storefront</a>
+        <a href="/home5.html" className="text-gray-400 text-xs hover:text-gray-600 mt-2">← Back to Storefront</a>
       </div>
     );
   }
@@ -259,43 +259,41 @@ export default function AdminApp({ initialTab }: { initialTab: Tab }) {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <header className="bg-gray-900 text-white">
-        {/* Wraps on narrow screens: the six tab pills, brand and user area
-            stack instead of overflowing the viewport. */}
-        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-y-2">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="flex items-center gap-2">
-              <img src="/LOGO.png" alt="AL-NASSIM" className="h-8 w-auto" />
-              <span className="font-bold text-lg tracking-wide">Admin</span>
-            </span>
-            <nav className="flex flex-wrap gap-1">
-              {(allowedTabs).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => switchTab(t)}
-                  className={`px-3 py-1.5 rounded-md text-sm capitalize ${activeTab === t ? "bg-white text-gray-900 font-semibold" : "text-gray-300 hover:text-white"}`}
-                >
-                  {TAB_LABELS[t]}
-                </button>
-              ))}
-            </nav>
-          </div>
-          <div className="flex items-center gap-4 text-sm">
-            <span className="text-gray-300">{userName}</span>
-            <a href="/home.html" className="text-gray-300 hover:text-white">
-              Storefront
+      <header className="bg-white border-b border-gray-200 sticky top-0 z-40">
+        {/* Single-line header: tabs scroll horizontally on narrow screens
+            instead of wrapping; role label removed (O-theme/UX request). */}
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center gap-3">
+          <span className="flex items-center gap-2 flex-none">
+            <img src="/LOGO.png" alt="AL-NASSIM" className="h-12 w-auto" />
+            <span className="font-bold text-base tracking-wide text-gray-900">Admin</span>
+          </span>
+          <nav className="flex-1 flex items-center gap-1 overflow-x-auto whitespace-nowrap no-scrollbar" aria-label="Admin sections">
+            {(allowedTabs).map((t) => (
+              <button
+                key={t}
+                onClick={() => switchTab(t)}
+                className={`flex-none px-2.5 py-1.5 rounded-md text-[13px] capitalize ${activeTab === t ? "bg-blue-600 text-white font-semibold" : "text-gray-600 hover:text-gray-900 hover:bg-gray-100"}`}
+              >
+                {TAB_LABELS[t]}
+              </button>
+            ))}
+          </nav>
+          <div className="flex-none flex items-center gap-3 text-sm">
+            <a href="/admin/monitoring" className="text-gray-600 hover:text-gray-900">
+              Monitoring
             </a>
+            <span className="h-4 w-px bg-gray-300" aria-hidden />
             <button
               onClick={handleLogout}
               disabled={loggingOut}
-              className="text-gray-300 hover:text-red-300 disabled:opacity-50"
+              className="text-gray-600 hover:text-red-600 disabled:opacity-50"
             >
               {loggingOut ? "Signing out…" : "Sign out"}
             </button>
           </div>
         </div>
       </header>
-      <main className="max-w-6xl mx-auto px-4 py-6">
+      <main className="max-w-7xl mx-auto px-4 py-6">
         {activeTab === "dashboard" && <DashboardTab />}
         {activeTab === "products" && <ProductsTab onDirtyChange={handleProductsDirty} />}
         {activeTab === "orders" && <OrdersTab />}
@@ -665,7 +663,7 @@ function OrdersTab() {
           />
           <button
             type="submit"
-            className="bg-gray-800 text-white rounded-lg px-3 py-2 text-sm hover:bg-gray-700"
+            className="bg-gray-100 text-gray-800 border border-gray-300 rounded-lg px-3 py-2 text-sm hover:bg-gray-200"
           >
             Search
           </button>

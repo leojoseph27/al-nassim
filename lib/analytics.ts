@@ -205,6 +205,12 @@ export interface SeriesPoint {
 
 /** Bucketed (day/month) billable revenue + distinct order counts. */
 export async function salesSeries(from: Date, to: Date, bucket: "day" | "month"): Promise<SeriesPoint[]> {
+  // O8 defence-in-depth: `bucket` is interpolated into date_trunc() — it is
+  // type-constrained to "day"|"month", but enforce the allowlist at runtime
+  // so no caller/JS cast can ever inject SQL structure.
+  if (bucket !== "day" && bucket !== "month") {
+    throw new Error("invalid bucket: must be 'day' or 'month'");
+  }
   const rows = await prisma.$queryRawUnsafe<
     Array<{ bucket: Date; revenue: string | number; orders: string | number }>
   >(

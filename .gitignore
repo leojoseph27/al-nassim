@@ -117,3 +117,6 @@ whatsapp-service/node_modules/
 
 # Stage 2 historical archive (DB dumps, order backups, old docs — keep local only)
 /historical/
+
+# Private Kuwait cybersecurity and NBCC compliance documentation
+/private-compliance/

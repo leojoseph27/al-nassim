@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { zodMessageOr } from "@/lib/validation";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
+
+/** Row shape returned by the address list query (inferred from the schema). */
+type AddressRow = Prisma.AddressGetPayload<Record<never, never>>;
 
 /**
  * GET /api/addresses — list saved addresses for the authenticated user.
@@ -14,7 +18,7 @@ export async function GET() {
   if (!user) {
     return NextResponse.json({ success: false, data: null, error: "Not authenticated" }, { status: 401 });
   }
-  const addresses = await prisma.address.findMany({
+  const addresses: AddressRow[] = await prisma.address.findMany({
     where: { userId: user.id },
     orderBy: [{ isDefault: "desc" }, { id: "desc" }],
   });

@@ -6,7 +6,7 @@
     "dev": "next dev -p 3000",
     "dev:https": "next dev -p 3000 --experimental-https --experimental-https-key ./certs/dev-lan-key.pem --experimental-https-cert ./certs/dev-lan.pem",
     "dev:https:certs": "mkcert -cert-file certs/dev-lan.pem -key-file certs/dev-lan-key.pem 192.168.1.172 localhost 127.0.0.1 ::1",
-    "build": "node --require ./scripts/readlink-shim.cjs ./node_modules/next/dist/bin/next build",
+    "build": "prisma generate && node --require ./scripts/readlink-shim.cjs ./node_modules/next/dist/bin/next build",
     "start": "next start -p 3000",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",

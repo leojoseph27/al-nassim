@@ -1,0 +1,82 @@
+{
+  "$comment": "AL-NASSIM backup device registry. Administrator registers physical devices here after guided initialization (nassim-drive-init.mjs). NO SECRETS ARE STORED IN THIS FILE. The system refuses to write to any device not matching a registered identity. Status values: unregistered | registered | approved | retired.",
+  "version": 1,
+  "devices": {
+    "PRIMARY": {
+      "role": "PRIMARY",
+      "description": "Drive A - primary working backup drive (2 TB planned)",
+      "status": "registered-simulation",
+      "deviceId": null,
+      "volumeLabelExpected": null,
+      "volumeGuidExpected": null,
+      "filesystemExpected": null,
+      "minimumCapacityBytes": 2000000000000,
+      "encryptionExpected": "BitLocker",
+      "approvedForBackup": false,
+      "lastSuccessfulSync": "2026-12-24T10:16:04.875Z",
+      "lastSuccessfulVerification": null,
+      "lastInitReport": null
+    },
+    "OFFLINE_RECOVERY": {
+      "role": "OFFLINE_RECOVERY",
+      "description": "Drive B - offline recovery drive (2 TB planned); stored physically off-site",
+      "status": "registered-simulation",
+      "deviceId": null,
+      "volumeLabelExpected": null,
+      "volumeGuidExpected": null,
+      "filesystemExpected": null,
+      "minimumCapacityBytes": 2000000000000,
+      "encryptionExpected": "BitLocker",
+      "approvedForBackup": false,
+      "lastSuccessfulSync": "2026-12-24T10:16:05.807Z",
+      "lastSuccessfulVerification": null,
+      "lastInitReport": null
+    },
+    "PRIMARY_SIMULATED": {
+      "role": "PRIMARY_SIMULATED",
+      "description": "SIM-Drive-A (ALNASSIM-SIM-DRIVE-A) - directory-simulated primary backup device on C:",
+      "status": "registered-simulation",
+      "deviceId": null,
+      "volumeLabelExpected": "ALNASSIM-SIM-DRIVE-A",
+      "volumeGuidExpected": null,
+      "simulation": true,
+      "simulateRoot": "C:\\AL-NASSIM-Backup-Simulation\\Drive-A",
+      "minimumCapacityBytes": 2000000000000,
+      "encryptionExpected": "NOT APPLICABLE - DIRECTORY-BASED SIMULATION",
+      "approvedForBackup": false,
+      "lastSuccessfulSync": null,
+      "lastSuccessfulVerification": null,
+      "lastInitReport": null
+    },
+    "OFFLINE_RECOVERY_SIMULATED": {
+      "role": "OFFLINE_RECOVERY_SIMULATED",
+      "description": "SIM-Drive-B (ALNASSIM-SIM-DRIVE-B) - directory-simulated offline recovery device on C:",
+      "status": "registered-simulation",
+      "deviceId": null,
+      "volumeLabelExpected": "ALNASSIM-SIM-DRIVE-B",
+      "volumeGuidExpected": null,
+      "simulation": true,
+      "simulateRoot": "C:\\AL-NASSIM-Backup-Simulation\\Drive-B",
+      "minimumCapacityBytes": 2000000000000,
+      "encryptionExpected": "NOT APPLICABLE - DIRECTORY-BASED SIMULATION",
+      "approvedForBackup": false,
+      "lastSuccessfulSync": "2026-12-24T09:58:28.680Z",
+      "lastSuccessfulVerification": null,
+      "lastInitReport": null
+    }
+  },
+  "policies": {
+    "freeSpaceWarningPercent": 30,
+    "capacityWarningThresholds": {
+      "warning": 70,
+      "action": 85,
+      "critical": 95
+    },
+    "sync": {
+      "neverDeleteFromTarget": true,
+      "requireChecksumVerification": true,
+      "refuseUnapprovedDevice": true,
+      "refuseFullDrive": true
+    }
+  }
+}

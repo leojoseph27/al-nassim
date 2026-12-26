@@ -909,7 +909,7 @@ and an estimated completion percentage.
 - **Description:** Secrets out of source, rotated, in a vault.
 - **Frontend:** N/A.
 - **Backend:** Missing — `.env` is committed in the snapshot with weak values.
-- **Database:** Missing — DB password `apple123`, admin password `Admin@12345`.
+- **Database:** Missing — DB password `＜LOCAL-PG-PASSWORD-REDACTED＞`, admin password `＜ADMIN-PASSWORD-REDACTED＞`.
 - **Admin:** N/A.
 - **Testing:** Missing.
 - **Missing Items:** Rotate all secrets; use secret manager.

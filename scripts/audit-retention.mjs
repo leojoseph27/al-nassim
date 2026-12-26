@@ -27,7 +27,9 @@
 import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config({ path: ".env.local" });
+dotenv.config({ path: ".env" });
 
 const LIVE_DAYS = 90;      // transcribed DE-1 baseline: ≥90 days live
 const TOTAL_DAYS = 365;    // transcribed DE-1 baseline: 12 months total

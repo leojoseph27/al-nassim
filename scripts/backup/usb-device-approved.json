@@ -1,0 +1,19 @@
+{
+  "_comment": "AL-NASSIM approved USB backup device identity. This file is created/updated ONLY after the physical drive is connected, inspected, and explicitly approved by the owner. Until every field below matches a connected drive, nassim-usb-backup-sync.mjs refuses to run (fail closed). Do NOT guess or pre-fill values.",
+  "_instructions": "When the approved USB is connected, run: Get-CimInstance Win32_Volume | Where DriveLetter -eq '<USB letter>' to get DeviceID (the volume GUID, e.g. \\\\?\\Volume{...}\\) and Capacity; Get-CimInstance Win32_LogicalDisk for DriveType (must be 2 = removable) and VolumeName; Get-Disk / Win32_DiskDrive for model+serial. Fill the fields below, keep approved:true only after owner sign-off.",
+  "approved": false,
+  "volumeGuid": null,
+  "volumeLabel": null,
+  "model": null,
+  "serialNumber": null,
+  "capacityBytes": null,
+  "filesystem": null,
+  "approvalDate": null,
+  "approvedBy": "Leo Joseph",
+  "_requirements": {
+    "driveType": "must be 2 (removable)",
+    "filesystem": "NTFS or exFAT (BitLocker To Go encryptable); FAT32 acceptable only if BitLocker confirms protection",
+    "bitlocker": "ProtectionStatus must be On before any copy",
+    "keyRule": "never store V:\\AL-NASSIM-Private\\backup.key or any credentials on this drive"
+  }
+}

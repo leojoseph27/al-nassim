@@ -68,7 +68,7 @@ export async function GET() {
     // Last backup-log status line for a quick health glance.
     let lastBackup = "";
     try {
-      const log = await (await import("node:fs/promises")).readFile("C:\\AL-NASSIM-Backup-Tools\\logs\\backup.log", "utf8");
+      const log = await (await import("node:fs/promises")).readFile("C:\\AL-NASSIM-Backups\\logs\\backup.log", "utf8");
       const lines = log.trim().split("\n");
       lastBackup = lines[lines.length - 1]?.slice(0, 160) ?? "";
     } catch { /* log missing */ }

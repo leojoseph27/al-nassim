@@ -1,0 +1,4 @@
+# AL-NASSIM backup DB connection file (template)
+# Copy to C:\AL-NASSIM-Backup-Tools\db-connection.conf (ACL-restricted, outside Git)
+# and replace with the real local PostgreSQL URL. NEVER commit the real file.
+postgresql://USER:PASSWORD@localhost:5432/nassim

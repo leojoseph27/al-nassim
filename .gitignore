@@ -120,3 +120,22 @@ whatsapp-service/node_modules/
 
 # Private Kuwait cybersecurity and NBCC compliance documentation
 /private-compliance/
+/cybersecurity/
+
+# Backup tooling secrets (real config/key files live on C:, never in Git)
+scripts/backup/db-connection.conf
+scripts/backup/alert-config.json
+scripts/backup/alert-api-key.txt
+scripts/backup/backup.key
+scripts/backup/*.enc
+scripts/backup/*.dump
+
+# Stale editor backup copies and diagnostic scratch pages (2026-12-26 cleanup)
+*.bak-*
+/public/*.html?
+/public/*.html??
+/public/*.html???
+/public/*.html????
+
+# Backup/DR operational reports and task exports — kept locally on V:, not published to GitHub
+/docs/backup/

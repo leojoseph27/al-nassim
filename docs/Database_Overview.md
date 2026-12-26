@@ -21,7 +21,7 @@ generator client { provider = "prisma-client-js" }
 
 - One database, default `public` schema.
 - `DATABASE_URL` from `.env`:
-  `postgresql://postgres:apple123@localhost:5432/postgres`
+  `postgresql://postgres:＜LOCAL-PG-PASSWORD-REDACTED＞@localhost:5432/postgres`
   (local dev only; password is weak and plaintext).
 
 ---

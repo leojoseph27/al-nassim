@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./prisma-env";
 import { defineConfig, env } from "prisma/config";
 
 // Prisma 7 configuration (O4 Group 3). Replaces the datasource url/directUrl

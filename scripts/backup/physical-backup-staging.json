@@ -1,0 +1,12 @@
+{
+  "_comment": "PB-1 staging configuration — paths only, NO secrets. For physical deployment later, replace driveA/driveB with the external-drive paths (identified by volume label/GUID via the nassim-drive-* tools) and keep sourceDir pointing at the production archive directory.",
+  "sourceDir": "C:\\AL-NASSIM-Backups",
+  "driveA": "C:\\AL-NASSIM-Physical-Backup-Staging\\Drive-A",
+  "driveB": "C:\\AL-NASSIM-Physical-Backup-Staging\\Drive-B",
+  "recoveryTests": "C:\\AL-NASSIM-Physical-Backup-Staging\\Recovery-Tests",
+  "minSizes": {
+    "database": 100000,
+    "images": 1000000,
+    "_comment": "derived from measured history: DB 158-163KB, images ~35MB; thresholds catch truncation/zero-byte corruption only"
+  }
+}

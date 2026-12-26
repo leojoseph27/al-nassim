@@ -53,7 +53,7 @@ duplicate fields, normalization, performance, migrations, and security.
 - The app connects as the **`postgres` superuser** to a database literally
   named `postgres`. For production this is an anti-pattern: the app should
   use a dedicated database and a least-privilege role. See §15.
-- Password in `DATABASE_URL` is `apple123` — weak, plaintext on disk in `.env`.
+- Password in `DATABASE_URL` is `＜LOCAL-PG-PASSWORD-REDACTED＞` — weak, plaintext on disk in `.env`.
 - Connection string uses `localhost`, so this is a local dev instance; the
   schema review below applies equally to any deployment of this codebase.
 
@@ -690,7 +690,7 @@ No rolled-back migrations. `migration_lock.toml` pins provider to `postgresql`.
 
 ### 15.1 🔴 Connection uses the `postgres` superuser
 
-`DATABASE_URL=postgresql://postgres:apple123@localhost:5432/postgres`. The
+`DATABASE_URL=postgresql://postgres:＜LOCAL-PG-PASSWORD-REDACTED＞@localhost:5432/postgres`. The
 app connects as the **superuser** to the **default maintenance database**
 (`postgres`). If the app is compromised (e.g. via SQL injection — unlikely
 here since no raw SQL — or a misconfigured route), the attacker has full
@@ -702,7 +702,7 @@ password.
 
 ### 15.2 🔴 Weak DB password
 
-`apple123` is in the top-100 most common passwords. Plaintext on disk in `.env`.
+`＜LOCAL-PG-PASSWORD-REDACTED＞` is in the top-100 most common passwords. Plaintext on disk in `.env`.
 
 ### 15.3 🟠 No row-level security / column-level grants
 
@@ -787,7 +787,7 @@ produce from `schema.prisma`. The issues below are **data** drift and
 2. **`warehouse` department is empty** — seed bug routed everything to
    `houseware`; the INQUIRY purchase mode is unreachable.
 3. **App connects as `postgres` superuser** to the `postgres` maintenance DB
-   with a weak password (`apple123`).
+   with a weak password (`＜LOCAL-PG-PASSWORD-REDACTED＞`).
 
 ### High (integrity / design)
 4. **Triple image storage** on `Product` — pick one canonical store.

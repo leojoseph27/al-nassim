@@ -9,8 +9,18 @@
 // run time and is NEVER logged or written anywhere. The encryption key lives
 // in this folder (ACL-restricted, outside the project and the backup folder).
 //
-// Usage: node nassim-backup.mjs [--decrypt <in.enc> <out.dump>]
+// Usage: node nassim-backup.mjs [--tier daily|weekly|monthly]
+//                                    [--decrypt <in.enc> <out.dump>]
 //   (the --decrypt path exists for tested restores only)
+//
+// Retention tiers (three independent recovery tiers, each a full export):
+//   daily   keep 7    filename: nassim-<stamp>.dump.enc
+//   weekly  keep 8    filename: nassim-weekly-<stamp>.dump.enc  (one per ISO week)
+//   monthly keep 12   filename: nassim-monthly-<stamp>.dump.enc (one per month)
+// Retention operates strictly within a tier's own filename prefix: daily
+// cleanup can never touch weekly/monthly archives and vice versa. Monthly
+// deletion additionally requires explicit management approval
+// (RETENTION_MONTHLY_APPROVED=true or --approve-monthly-retention).
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -39,7 +49,24 @@ const ENV_FILE = process.env.BACKUP_ENV_FILE || "V:\\14 SEPT WITH ONLY ORDER\\5-
 const KEY_FILE = process.env.BACKUP_KEY_FILE || "V:\\AL-NASSIM-Private\\backup.key";
 const BACKUP_DIR = process.env.BACKUP_OUTPUT_DIR || "C:\\AL-NASSIM-Backups";
 const LOG_DIR = process.env.BACKUP_LOG_DIR || "C:\\AL-NASSIM-Backups\\logs";
-const RETENTION_DAYS = 30;
+const RETENTION = { daily: 7, weekly: 8, monthly: 12 };
+const RETAIN_LAST_PER_TIER = 1; // never delete the last valid recovery point of a tier
+
+// ISO-8601 week key (e.g. 2026-W52) for weekly dedupe; YYYY-MM for monthly.
+function isoWeekKey(d) {
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((t - yearStart) / 86400000 + 1) / 7);
+  return `${t.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+function periodKey(tier) {
+  const now = new Date();
+  return tier === "weekly" ? isoWeekKey(now) : tier === "monthly"
+    ? `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`
+    : now.toISOString().slice(0, 10);
+}
 
 function log(msg) {
   const line = `${new Date().toISOString()}  ${msg}`;
@@ -53,7 +80,10 @@ async function readDirectUrl() {
     if (raw) {
       const rawHost = new URL(raw).hostname;
       if (rawHost !== "localhost" && rawHost !== "127.0.0.1") {
-        log(`WARNING: db-connection.conf host is "${rawHost}"`);
+        if (process.env.BACKUP_ALLOW_REMOTE !== "true") {
+          throw new Error(`database safety guard: backup source host "${rawHost}" is not localhost — set BACKUP_ALLOW_REMOTE=true only through the approved production procedure`);
+        }
+        log(`WARNING: db-connection.conf host is "${rawHost}" (remote allowed via BACKUP_ALLOW_REMOTE)`);
       }
       return raw.replace(/^["']|["']$/g, "");
     }
@@ -64,7 +94,10 @@ async function readDirectUrl() {
   const resolved = m[1].trim().replace(/^["']|["']$/g, "");
     const host = new URL(resolved).hostname;
     if (host !== "localhost" && host !== "127.0.0.1") {
-      log(`WARNING: resolved database host is "${host}" — expected localhost for development`);
+      if (process.env.BACKUP_ALLOW_REMOTE !== "true") {
+        throw new Error(`database safety guard: resolved backup source host "${host}" is not localhost — set BACKUP_ALLOW_REMOTE=true only through the approved production procedure`);
+      }
+      log(`WARNING: resolved database host is "${host}" (remote allowed via BACKUP_ALLOW_REMOTE)`);
     }
     return resolved;
 }
@@ -104,22 +137,38 @@ function decryptBuffer(key, blob) {
 
 // ---------- backup ----------
 
-async function runBackup() {
+async function runBackup(tier = "daily") {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   fs.mkdirSync(LOG_DIR, { recursive: true });
   const lockFile = path.join(LOG_DIR, "backup.lock");
   acquireLock(lockFile);
   try {
-    await runBackupInner();
+    return await runBackupInner(tier);
   } finally {
     releaseLock(lockFile);
   }
 }
 
-async function runBackupInner() {
+async function runBackupInner(tier) {
+  const prefix = tier === "daily" ? "nassim-" : `nassim-${tier}-`;
+  // ---- dedupe: never create unnecessary weekly/monthly recovery points ----
+  if (tier !== "daily") {
+    const pk = periodKey(tier);
+    for (const f of await fsp.readdir(BACKUP_DIR)) {
+      if (f.startsWith(prefix) && f.endsWith(".manifest.json")) {
+        try {
+          const m = JSON.parse(await fsp.readFile(path.join(BACKUP_DIR, f), "utf8"));
+          if (m.tier === tier && m.periodKey === pk) {
+            log(`${tier} backup for ${pk} already exists and is manifest-verified (${path.basename(m.manifestPath || f)}) — skipping`);
+            return { skipped: true, tier, periodKey: pk };
+          }
+        } catch { /* unreadable manifest: treat as absent */ }
+      }
+    }
+  }
   const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
   const startedAt = new Date().toISOString();
-  const base = path.join(BACKUP_DIR, `nassim-${stamp}`);
+  const base = path.join(BACKUP_DIR, `${prefix}${stamp}`);
   const dumpFile = base + ".dump";
   const encFile = base + ".dump.enc";
 
@@ -138,11 +187,14 @@ async function runBackupInner() {
   await pexec(PG_RESTORE, ["--list", dumpFile], { timeout: 5 * 60_000 });
   log("archive integrity check OK (pg_restore --list)");
 
-  // 3. Encrypt whole file with AES-256-GCM.
+  // 3. Encrypt whole file with AES-256-GCM (atomic: temp file + rename so an
+  //    interrupted run can never leave a partial file bearing the real name).
   const plain = await fsp.readFile(dumpFile);
   const blob = encryptBuffer(key, plain);
-  await fsp.writeFile(encFile, blob);
-  log(`encrypted OK (${blob.length} bytes, aes-256-gcm)`);
+  const encTmp = encFile + ".part." + process.pid;
+  await fsp.writeFile(encTmp, blob);
+  await fsp.rename(encTmp, encFile);
+  log(`encrypted OK (${blob.length} bytes, aes-256-gcm, atomic rename)`);
 
   // 4. Verify: full authenticated decrypt must succeed and match length.
   const roundTrip = decryptBuffer(key, await fsp.readFile(encFile));
@@ -156,26 +208,49 @@ async function runBackupInner() {
   const sha = crypto.createHash("sha256").update(blob).digest("hex");
   await fsp.writeFile(encFile + ".sha256", sha + "  " + path.basename(encFile) + "\n");
 
-  // 7. Retention: purge >30-day-old backups, but ONLY because this run
-  //    completed and verified (reaching this line proves it).
-  const cutoff = Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  // 7. Retention — per-tier, prefix-isolated, only after this run verified:
+  //    daily keeps the newest 7, weekly the newest 8, monthly the newest 12
+  //    (monthly deletion additionally requires explicit approval). Cleanup
+  //    only ever examines files matching THIS tier's prefix, so a tier can
+  //    never delete another tier's recovery points. The last valid recovery
+  //    point of the tier is always kept, and if no valid archive remains the
+  //    tier is never emptied.
+  const tierPrefix = tier === "daily" ? "nassim-" : `nassim-${tier}-`;
+  const monthlyApproved =
+    process.env.RETENTION_MONTHLY_APPROVED === "true" || process.argv.includes("--approve-monthly-retention");
+  // Daily tier matches ONLY unprefixed archives (regex, not prefix — the
+  // prefix "nassim-" would also match weekly/monthly/images archives).
+  const tierFilter =
+    tier === "daily"
+      ? (f) => /^nassim-\d{4}-\d{2}-\d{2}/.test(f)
+      : (f) => f.startsWith(tierPrefix);
+  const tierFiles = (await fsp.readdir(BACKUP_DIR))
+    .filter((f) => tierFilter(f) && f.endsWith(".dump.enc"))
+    .sort(); // timestamped names sort chronologically
   let purged = 0;
-  for (const f of await fsp.readdir(BACKUP_DIR)) {
+  const keep = RETENTION[tier];
+  let deletable = Math.max(0, tierFiles.length - keep);
+  deletable = Math.min(deletable, Math.max(0, tierFiles.length - RETAIN_LAST_PER_TIER)); // never delete the last valid recovery point
+  if (tier === "monthly" && !monthlyApproved) deletable = 0; // monthly deletion is approval-controlled
+  for (const f of tierFiles.slice(0, deletable)) {
     const full = path.join(BACKUP_DIR, f);
-    if (/\.dump\.enc$/.test(f)) {
-      const st = await fsp.stat(full);
-      if (st.mtimeMs < cutoff) {
-        await fsp.unlink(full).catch(() => {});
-        await fsp.unlink(full + ".sha256").catch(() => {});
-        purged++;
-      }
-    } else if (/\.dump$/.test(f)) {
-      // Stray unencrypted dump from an interrupted run — remove after 24h.
-      const st = await fsp.stat(full);
-      if (Date.now() - st.mtimeMs > 24 * 3600 * 1000) { await fsp.unlink(full).catch(() => {}); purged++; }
+    await fsp.unlink(full).catch(() => {});
+    await fsp.unlink(full + ".sha256").catch(() => {});
+    await fsp.unlink(full.replace(/\.dump\.enc$/, ".manifest.json")).catch(() => {});
+    purged++;
+    log(`retention[${tier}]: deleted ${f} (audit trail in backup.log + retention report)`);
+  }
+  if (tier === "monthly" && !monthlyApproved) {
+    log(`retention[monthly]: deletion approval not granted — monthly recovery points retained regardless of count`);
+  }
+  // Stray plaintext dumps from interrupted runs — any tier, removed after 24h.
+  for (const f of await fsp.readdir(BACKUP_DIR)) {
+    if (/^nassim.*\.dump$/.test(f)) {
+      const st = await fsp.stat(path.join(BACKUP_DIR, f)).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 24 * 3600 * 1000) { await fsp.unlink(path.join(BACKUP_DIR, f)).catch(() => {}); purged++; }
     }
   }
-  log(`retention: purged ${purged} old item(s); backup COMPLETE`);
+  log(`retention[${tier}]: kept ${tierFiles.length - purged}/${RETENTION[tier]} configured, purged ${purged}; backup COMPLETE`);
 
   // 8. Manifest — completion evidence per PR-5 Phase 3 criteria (no secrets:
   //    source database identified by endpoint host only, credentials stripped).
@@ -184,6 +259,8 @@ async function runBackupInner() {
   const manifest = {
     backupId: path.basename(base),
     type: "database",
+    tier,
+    periodKey: periodKey(tier),
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - Date.parse(startedAt),
@@ -193,7 +270,7 @@ async function runBackupInner() {
     sha256: sha,
     encryption: "AES-256-GCM (NASBK01 v1), authenticated decrypt verified",
     integrityCheck: "pg_restore --list OK",
-    retention: { policy: "30-day built-in purge + GFS engine (nassim-retention-gfs.mjs)", purgedThisRun: purged },
+    retention: { policy: `per-tier keep daily=${RETENTION.daily}/weekly=${RETENTION.weekly}/monthly=${RETENTION.monthly} (approval-gated); GFS engine available (nassim-retention-gfs.mjs)`, purgedThisRun: purged },
     manifestPath: null,
   };
   const manifestFile = path.join(BACKUP_DIR, `${path.basename(base)}.manifest.json`);
@@ -211,11 +288,19 @@ async function decryptFile(src, dest) {
 }
 
 const args = process.argv.slice(2);
+const tierArgIdx = args.indexOf("--tier");
+const tierRaw = tierArgIdx > -1 ? args[tierArgIdx + 1] : "daily";
+const tier = ["daily", "weekly", "monthly"].includes(tierRaw) ? tierRaw : null;
 try {
   if (args[0] === "--decrypt") {
     await decryptFile(args[1], args[2]);
+  } else if (!tier) {
+    throw new Error(`invalid --tier "${tierRaw}" (expected daily|weekly|monthly)`);
   } else {
-    await runBackup();
+    const result = await runBackup(tier);
+    if (result && result.skipped) {
+      log(`${tier} backup skipped as designed (already backed up this period)`);
+    }
   }
   process.exit(0);
 } catch (err) {

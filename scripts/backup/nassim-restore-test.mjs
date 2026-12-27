@@ -39,9 +39,15 @@ function log(m) { const l = `${new Date().toISOString()}  ${m}`; console.log(l);
 function arg(n) { const i = process.argv.indexOf("--" + n); return i > -1 ? process.argv[i + 1] : null; }
 
 const PGURL = (() => {
-  const raw = process.env.LOCAL_PG_RESTORE_URL || arg("local") || "";
+  // Credentials come from LOCAL_PG_RESTORE_URL, or fall back to the same
+  // ACL-restricted connection file the backup script uses (env still wins).
+  const readConnFile = () => {
+    const f = process.env.BACKUP_DB_CONNECTION_FILE || "V:\\AL-NASSIM-Private\\db-connection.conf";
+    try { const r = fs.readFileSync(f, "utf8").trim(); return r ? r.replace(/^["']|["']$/g, "") : ""; } catch { return ""; }
+  };
+  const raw = process.env.LOCAL_PG_RESTORE_URL || arg("local") || readConnFile();
   const u = new URL(raw);
-  if (!u.hostname) throw new Error("LOCAL_PG_RESTORE_URL is not a valid postgresql:// URL");
+  if (!u.hostname) throw new Error("no restore connection: set LOCAL_PG_RESTORE_URL or provide db-connection.conf");
   return { host: u.host, db: u.pathname.replace(/^\//, "") || "postgres", user: u.username || "postgres", password: decodeURIComponent(u.password || "") };
 })();
 function redact(t) { return String(t).split(PGURL.password).join("[REDACTED]"); }
@@ -64,7 +70,7 @@ async function main() {
 
   let latest = arg("archive");
   if (!latest) {
-    const files = (await fsp.readdir(BACKUP_DIR)).filter((f) => /^nassim-\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)).sort();
+    const files = (await fsp.readdir(BACKUP_DIR)).filter((f) => /^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)).sort();
     if (!files.length) throw new Error("no database archives found");
     latest = path.join(BACKUP_DIR, files[files.length - 1]);
   }

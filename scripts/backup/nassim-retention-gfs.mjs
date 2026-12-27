@@ -52,6 +52,7 @@ function monthKey(ms) {
 function classify(list) {
   // newest-first classification per GFS buckets; each archive gets its best role
   const keepDaily = [], keepWeekly = new Map(), keepMonthly = new Map();
+  if (!list || !list.length) return { keepSet: new Set(), newest: null };
   const newest = list[list.length - 1];
   const seenWeek = new Set(), seenMonth = new Set();
   let dailyCount = 0;
@@ -60,7 +61,7 @@ function classify(list) {
     const wk = isoWeekKey(a.mtime), mk = monthKey(a.mtime);
     let role = "prune-eligible";
     if (a === newest) role = "daily";
-    else if (dailyCount < KEEP.daily - 1) { role = "daily"; }
+    else if (dailyCount < KEEP.daily) { role = "daily"; } // newest consumes one slot; allow up to KEEP.daily in total
     if (role === "daily") dailyCount++;
     if (!seenWeek.has(wk) && keepWeekly.size < KEEP.weekly) { seenWeek.add(wk); keepWeekly.set(wk, a); role = role === "daily" ? "daily+weekly" : "weekly"; }
     if (!seenMonth.has(mk) && keepMonthly.size < KEEP.monthly) { seenMonth.add(mk); keepMonthly.set(mk, a); role = role.includes("daily") ? role + "+monthly" : role === "weekly" ? "weekly+monthly" : "monthly"; }
@@ -79,28 +80,70 @@ async function main() {
   const sourceDir = arg("source") || BACKUP_SOURCE_DIR;
   const approve = process.argv.includes("--approve-prune");
   const enabled = process.env.RETENTION_ENABLED === "true";
+  const monthlyApproved =
+    process.env.RETENTION_MONTHLY_APPROVED === "true" || process.argv.includes("--approve-monthly-retention");
   const destructive = approve && enabled;
   const holdsFile = path.join(path.dirname(sourceDir) === "C:\\AL-NASSIM-Backups" ? "C:\\AL-NASSIM-Backups" : sourceDir, "legal-holds.json");
   let holds = [];
   if (fs.existsSync(holdsFile)) holds = JSON.parse(await fsp.readFile(holdsFile, "utf8")).holds || [];
 
-  const report = { generatedAt: new Date().toISOString(), destructive, simulation: sourceDir !== BACKUP_SOURCE_DIR, groups: {} };
+  const report = { generatedAt: new Date().toISOString(), destructive, monthlyDeletionApproved: monthlyApproved, simulation: sourceDir !== BACKUP_SOURCE_DIR, groups: {} };
   let totalDeleted = 0;
 
-  for (const [kind, list] of Object.entries(await listVerifiedArchives(sourceDir))) {
-    const { keepSet } = classify(list);
+  const archives = await listVerifiedArchives(sourceDir);
+  for (const [kind, list] of Object.entries({ db: archives.db, images: archives.images })) {
     const entries = [];
-    for (const a of list) {
-      const held = holds.some((h) => (h.pattern && a.file.includes(h.pattern)) || (h.olderThan === undefined && h.file === a.file));
-      const keep = keepSet.has(a.file) || held;
-      entries.push({ file: a.file, size: a.size, gfsRole: held ? `LEGAL HOLD (${holds.filter(h=>a.file.includes(h.pattern||h.file)).map(h=>h.reason||"hold").join(", ") || "hold"})` : a.gfsRole, decision: keep ? "KEEP" : (destructive ? "DELETE" : "WOULD DELETE (dry-run)") });
-      if (!keep && destructive && a.hasSidecar) {
-        await fsp.unlink(a.full).catch(() => {});
-        await fsp.unlink(a.full + ".sha256").catch(() => {});
-        totalDeleted++;
+    if (kind === "db") {
+      // Dedicated retention tiers keep the newest N of their own prefix; the
+      // GFS engine only governs the legacy unprefixed daily archives.
+      const tiers = {
+        weekly: list.filter((a) => /^nassim-weekly-/.test(a.file)),
+        monthly: list.filter((a) => /^nassim-monthly-/.test(a.file)),
+        legacyDaily: list.filter((a) => /^nassim-\d{4}/.test(a.file)),
+      };
+      // weekly tier: keep newest 8
+      const weeklySorted = [...tiers.weekly].sort((a, b) => a.mtime - b.mtime);
+      const weeklyKeep = new Set(weeklySorted.slice(-KEEP.weekly).map((a) => a.file));
+      for (const a of tiers.weekly) {
+        const keep = weeklyKeep.has(a.file) || a === weeklySorted[weeklySorted.length - 1];
+        entries.push({ file: a.file, size: a.size, gfsRole: `weekly-tier (${weeklyKeep.size}/${KEEP.weekly} kept)`, decision: keep ? "KEEP" : destructive ? "DELETE" : "WOULD DELETE (dry-run)" });
+        if (!keep && destructive && a.hasSidecar) { await fsp.unlink(a.full).catch(() => {}); await fsp.unlink(a.full + ".sha256").catch(() => {}); totalDeleted++; }
       }
+      // monthly tier: keep newest 12, deletion approval-controlled
+      const monthlySorted = [...tiers.monthly].sort((a, b) => a.mtime - b.mtime);
+      const monthlyKeep = new Set(monthlySorted.slice(-KEEP.monthly).map((a) => a.file));
+      for (const a of tiers.monthly) {
+        const withinKeep = monthlyKeep.has(a.file) || a === monthlySorted[monthlySorted.length - 1];
+        const keep = withinKeep || !monthlyApproved;
+        entries.push({ file: a.file, size: a.size, gfsRole: `monthly-tier (${monthlyKeep.size}/${KEEP.monthly} within cap${monthlyApproved ? ", deletion approved" : ", deletion NOT approved"})`, decision: keep ? "KEEP" : destructive ? "DELETE" : "WOULD DELETE (dry-run)" });
+        if (!keep && destructive && a.hasSidecar) { await fsp.unlink(a.full).catch(() => {}); await fsp.unlink(a.full + ".sha256").catch(() => {}); totalDeleted++; }
+      }
+      // legacy unprefixed daily archives: GFS classification
+      const legacy = [...tiers.legacyDaily].sort((a, b) => a.mtime - b.mtime);
+      if (legacy.length) {
+        const { keepSet } = classify(legacy);
+        for (const a of legacy) {
+          const held = holds.some((h) => (h.pattern && a.file.includes(h.pattern)) || (h.olderThan === undefined && h.file === a.file));
+          const keep = keepSet.has(a.file) || held;
+          entries.push({ file: a.file, size: a.size, gfsRole: held ? `LEGAL HOLD (${holds.filter(h=>a.file.includes(h.pattern||h.file)).map(h=>h.reason||"hold").join(", ") || "hold"})` : a.gfsRole, decision: keep ? "KEEP" : (destructive ? "DELETE" : "WOULD DELETE (dry-run)") });
+          if (!keep && destructive && a.hasSidecar) { await fsp.unlink(a.full).catch(() => {}); await fsp.unlink(a.full + ".sha256").catch(() => {}); totalDeleted++; }
+        }
+      }
+      report.groups.db = { total: list.length, keep: entries.filter(e => e.decision.startsWith("KEEP")).length, entries };
+    } else {
+      const { keepSet } = classify(list);
+      for (const a of list) {
+        const held = holds.some((h) => (h.pattern && a.file.includes(h.pattern)) || (h.olderThan === undefined && h.file === a.file));
+        const keep = keepSet.has(a.file) || held;
+        entries.push({ file: a.file, size: a.size, gfsRole: held ? `LEGAL HOLD (${holds.filter(h=>a.file.includes(h.pattern||h.file)).map(h=>h.reason||"hold").join(", ") || "hold"})` : a.gfsRole, decision: keep ? "KEEP" : (destructive ? "DELETE" : "WOULD DELETE (dry-run)") });
+        if (!keep && destructive && a.hasSidecar) {
+          await fsp.unlink(a.full).catch(() => {});
+          await fsp.unlink(a.full + ".sha256").catch(() => {});
+          totalDeleted++;
+        }
+      }
+      report.groups[kind] = { total: list.length, keep: entries.filter(e => e.decision.startsWith("KEEP")).length, entries };
     }
-    report.groups[kind] = { total: list.length, keep: entries.filter(e => e.decision.startsWith("KEEP")).length, entries };
   }
 
   const outDir = destructive ? sourceDir : path.join(process.env.BACKUP_LOG_DIR || "C:\\AL-NASSIM-Backups", "logs");

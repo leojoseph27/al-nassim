@@ -30,6 +30,7 @@ const GATE_DIR = process.env.BACKUP_GATE_DIR || String.fromCharCode(67) + ":" + 
 const LOG_DIR = process.env.BACKUP_LOG_DIR || "C:\\AL-NASSIM-Backups\\logs";
 const DB_LOG = path.join(LOG_DIR, "backup.log");
 const UPLOADS_DIR =
+  process.env.BACKUP_UPLOADS_DIR ||
   "V:\\14 SEPT WITH ONLY ORDER\\5-8-26\\backup 4-8-26\\nassim-main\\public\\uploads";
 const RETENTION_DAYS = 30;
 const IMAGE_EXT = /\.(webp|png|jpe?g|gif|avif)$/i;

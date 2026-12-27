@@ -123,7 +123,7 @@ async function scanFlat(sourceDir) {
     const full = path.join(sourceDir, f);
     const st = await fsp.stat(full).catch(() => null);
     if (!st || !st.isFile()) continue;
-    if (/^nassim-\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)) {
+    if (/^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)) {
       const ok = fs.existsSync(full + ".sha256");
       out.db.push({ file: f, full, size: st.size, mtime: st.mtimeMs, hasSidecar: ok });
     } else if (/^nassim-images-.*\.img\.enc$/.test(f)) {

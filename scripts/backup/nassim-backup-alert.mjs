@@ -63,14 +63,19 @@ async function main() {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const pexec = promisify(execFile);
-  let statusOutput = "", failed = false;
+  let statusOutput = "", failed = false, exitCode = 0;
   try {
-    await pexec("node", [path.join(path.dirname(fileURLToPath(import.meta.url)), "nassim-backup-status.mjs")], { timeout: 120000 });
+    const r = await pexec("node", [path.join(path.dirname(fileURLToPath(import.meta.url)), "nassim-backup-status.mjs")], { timeout: 120000 });
+    statusOutput = r.stdout || "";
   } catch (e) {
-    failed = true;
+    exitCode = typeof e.code === "number" ? e.code : 1;
     statusOutput = (e.stdout || "") + (e.stderr || "");
+    // CRITICAL (status exit 2) = alert. WARNING (exit 1) = logged only —
+    // accumulating retention tiers are visible in the status report but must
+    // not spam daily alert emails while the tiers build up.
+    failed = exitCode >= 2;
   }
-  if (!failed) statusOutput = await fs.promises.readFile(path.join(TOOLS, "logs", "backup-health.log"), "utf8").catch(() => "");
+  if (!failed) statusOutput = await fs.promises.readFile(path.join(LOG, "backup-health-report.json"), "utf8").catch(() => statusOutput);
 
   if (failed) {
     const trimmed = statusOutput.split(NL).filter(Boolean).slice(-12).join(NL);

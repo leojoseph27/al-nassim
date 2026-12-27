@@ -38,7 +38,7 @@ const SOURCE_DIR = "C:\\AL-NASSIM-Backups";
 const DEST_DIR = "C:\\AL-NASSIM-Backup-Test\\database";
 const LOG_DIR = "C:\\AL-NASSIM-Backup-Test\\logs";
 const LOCK_FILE = "C:\\AL-NASSIM-Backup-Test\\sync.lock";
-const ARCHIVE_RE = /^nassim-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.dump\.enc$/;
+const ARCHIVE_RE = /^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.dump\.enc$/;
 const FRESH_MINUTES = 5; // fresh-write guard
 const MIN_SIZE = 1024;   // real archives are ~146 KB
 

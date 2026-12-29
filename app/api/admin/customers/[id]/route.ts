@@ -37,6 +37,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     return NextResponse.json({ success: false, data: null, error: "Customer not found" }, { status: 404 });
   }
 
+  // This endpoint backs the Customer tab, which lists customers exclusively —
+  // never expose staff/admin detail through it.
+  if (user.role !== "CUSTOMER") {
+    return NextResponse.json({ success: false, data: null, error: "Customer not found" }, { status: 404 });
+  }
+
   const [addresses, orders] = await Promise.all([
     prisma.address.findMany({
       where: { userId },

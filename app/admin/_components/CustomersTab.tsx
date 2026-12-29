@@ -65,7 +65,6 @@ export function CustomersTab({ readOnly = false }: { readOnly?: boolean }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
-  const [roleFilter, setRoleFilter] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<CustomerDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -79,7 +78,7 @@ export function CustomersTab({ readOnly = false }: { readOnly?: boolean }) {
     setError("");
     const params = new URLSearchParams();
     if (query) params.set("q", query);
-    if (roleFilter) params.set("role", roleFilter);
+    // No role param: the API always scopes this endpoint to CUSTOMER rows.
     fetch(`/api/admin/customers?${params}`, { credentials: "same-origin" })
       .then((r) => r.json())
       .then((d) => {
@@ -90,7 +89,7 @@ export function CustomersTab({ readOnly = false }: { readOnly?: boolean }) {
         setLoading(false);
       })
       .catch(() => { setError("Failed to load"); setLoading(false); });
-  }, [query, roleFilter]);
+  }, [query]);
 
   useEffect(load, [load]);
 
@@ -282,17 +281,7 @@ export function CustomersTab({ readOnly = false }: { readOnly?: boolean }) {
           placeholder="Search name, email, phone…"
           className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-64"
         />
-        <select
-          value={roleFilter}
-          onChange={(e) => setRoleFilter(e.target.value)}
-          className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
-        >
-          <option value="">All roles</option>
-          <option value="CUSTOMER">Customers</option>
-          <option value="STAFF">Staff</option>
-          <option value="ADMIN">Admins</option>
-        </select>
-        <span className="text-sm text-gray-500">{total} users</span>
+        <span className="text-sm text-gray-500">{total} customers</span>
       </div>
       {error && <p className="text-red-600 text-sm">{error}</p>}
       {message && <p className="text-green-700 text-sm">{message}</p>}

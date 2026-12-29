@@ -14,10 +14,11 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
   const q = sp.get("q")?.trim() || "";
-  const role = sp.get("role")?.trim() || "";
 
-  const where: Record<string, unknown> = {};
-  if (role) where.role = role;
+  // The Customer tab is exclusively for customer accounts — the filter is
+  // enforced server-side so staff/admin/superadmin rows can never be listed
+  // here, regardless of any client-supplied parameters.
+  const where: Record<string, unknown> = { role: "CUSTOMER" };
   if (q) {
     where.OR = [
       { name: { contains: q, mode: "insensitive" } },

@@ -26,7 +26,15 @@ import "@/lib/env";
   }
 })();
 
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+// Session timezone is pinned to UTC: Prisma 7 + driver adapters serialize
+// DateTime parameters as naive UTC strings, so a non-UTC server session
+// timezone (Neon pooler defaults to Asia/Riyadh) would shift every
+// timestamptz write by +3 h. Naive `timestamp` columns are unaffected
+// (Prisma always stores UTC wall-clock there).
+const adapter = new PrismaPg({
+  connectionString: process.env.DATABASE_URL,
+  options: "-c timezone=UTC",
+});
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 

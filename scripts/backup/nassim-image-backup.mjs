@@ -23,10 +23,12 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 
 const KEY_FILE = process.env.BACKUP_KEY_FILE || "V:\\AL-NASSIM-Private\\backup.key";
-const BACKUP_DIR = process.env.BACKUP_IMAGE_OUTPUT_DIR || "C:\\AL-NASSIM-Backups";
-// Gate directory: where the DB backup archive + backup.log are looked up
-// (production default; override only when outputs are redirected to a simulation device).
-const GATE_DIR = process.env.BACKUP_GATE_DIR || String.fromCharCode(67) + ":" + String.fromCharCode(92) + "AL-NASSIM-Backups";
+const BACKUP_DIR = process.env.BACKUP_IMAGE_OUTPUT_DIR || process.env.BACKUP_OUTPUT_DIR || "C:\\AL-NASSIM-Backups";
+// Gate directory: where the DB backup archive + backup.log are looked up.
+// Honours BACKUP_GATE_DIR, then BACKUP_OUTPUT_DIR (the same override
+// nassim-backup.mjs and platform/env.mjs use — keeps gate and writer on one
+// root when backups are redirected), then the production default.
+const GATE_DIR = process.env.BACKUP_GATE_DIR || process.env.BACKUP_OUTPUT_DIR || "C:\\AL-NASSIM-Backups";
 const LOG_DIR = process.env.BACKUP_LOG_DIR || "C:\\AL-NASSIM-Backups\\logs";
 const DB_LOG = path.join(LOG_DIR, "backup.log");
 const UPLOADS_DIR =
@@ -75,16 +77,35 @@ function sha256(buf) { return crypto.createHash("sha256").update(buf).digest("he
 function count0(container) { return JSON.parse(container.subarray(14, 14 + container.readUInt32LE(10)).toString("utf8")).length; }
 
 // ---------- gate: latest DB backup must be COMPLETE and fresh ----------
+// AUDIT FIX (2026-12-27): archives live in database/<tier>/<date>/ since the
+// tiered layout — scan recursively.
+// ROOT-CAUSE FIX (2026-12-28): discovery previously sorted by FILENAME, but
+// weekly/monthly names ("nassim-weekly-…") sort after daily names
+// ("nassim-<date>-…"), so a days-old weekly archive shadowed the newest
+// daily archive. That both gated image backups on a stale weekly file and —
+// once it aged past the 48 h freshness window — would have permanently
+// refused every scheduled image backup despite fresh daily archives
+// (observed: gate resolved nassim-weekly-2026-12-26 on 2026-12-28).
+// Sorting by real file mtime (an absolute instant — timezone-safe and
+// provider-independent) selects the genuinely newest archive across tiers.
 async function dbBackupGate() {
-  const files = (await fsp.readdir(GATE_DIR)).filter((f) => /.dump.enc$/.test(f)).sort();
-  if (!files.length) throw new Error("gate: no database backup archive exists");
-  const latest = files[files.length - 1];
-  const st = await fsp.stat(path.join(GATE_DIR, latest));
+  const gateRoot = path.join(GATE_DIR, "database");
+  const found = await collectFilesRecursive(gateRoot);
+  const entries = (await Promise.all(
+    found
+      .filter((f) => f.endsWith(".dump.enc"))
+      .map(async (f) => ({ full: f, base: path.basename(f), mtimeMs: (await fsp.stat(f)).mtimeMs })),
+  )).sort((a, b) => a.mtimeMs - b.mtimeMs);
+  if (!entries.length)
+    throw new Error(`gate: no database backup archive exists (scanned ${gateRoot} recursively — check BACKUP_OUTPUT_DIR/BACKUP_GATE_DIR consistency with nassim-backup.mjs)`);
+  const latest = entries[entries.length - 1].base;
+  const latestFull = entries[entries.length - 1].full;
+  const st = await fsp.stat(latestFull);
   if (Date.now() - st.mtimeMs > MAX_AGE_OF_LATEST_DB_BACKUP_MS)
     throw new Error(
-      `gate: latest DB backup ${latest} is older than 48h — the daily backup may be failing; image backup refused. Fix the DB backup first.`,
+      `gate: latest DB backup ${latest} (mtime ${new Date(st.mtimeMs).toISOString()}) is older than 48h — the daily backup may be failing; image backup refused. Fix the DB backup first.`,
     );
-  if (!fs.existsSync(path.join(GATE_DIR, latest + ".sha256")))
+  if (!fs.existsSync(latestFull + ".sha256"))
     throw new Error(`gate: latest DB backup ${latest} has no .sha256 sidecar`);
   const logText = await fsp.readFile(DB_LOG, "utf8").catch(() => "");
   // Find the run that produced `latest` ("backup start -> <file>") and verify
@@ -153,25 +174,56 @@ function parseContainer(blob) {
 }
 
 // ---------- retention ----------
+async function collectFilesRecursive(dir, out = []) {
+  for (const f of await fsp.readdir(dir).catch(() => [])) {
+    const full = path.join(dir, f);
+    const st = await fsp.stat(full).catch(() => null);
+    if (st?.isDirectory()) await collectFilesRecursive(full, out);
+    else if (st?.isFile()) out.push(full);
+  }
+  return out;
+}
 async function retention() {
+  // AUDIT HARDENING (2026-12-27): manual/verification runs (RETENTION_ENABLED
+  // =false, set by the daemon for non-scheduled period keys) never purge.
+  // Eligible = manifest-verified (backupId/type/sha256 match the actual file
+  // and its sidecar) — unverifiable images archives are retained regardless.
+  if (process.env.RETENTION_ENABLED === "false") {
+    log(`retention: disabled for this run (class=${process.env.BACKUP_RUN_CLASS || "manual"}) — no image archive examined or deleted`);
+    return 0;
+  }
   const cutoff = Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000;
   let purged = 0;
-  for (const f of await fsp.readdir(BACKUP_DIR)) {
-    if (!/^nassim-images-.*\.img\.enc$/.test(f)) continue;
-    const full = path.join(BACKUP_DIR, f);
+  for (const full of await collectFilesRecursive(path.join(BACKUP_DIR, "images"))) {
+    if (!/^nassim-images-.*\.img\.enc$/.test(path.basename(full))) continue;
     const st = await fsp.stat(full);
-    if (st.mtimeMs < cutoff) {
-      await fsp.unlink(full).catch(() => {});
-      await fsp.unlink(full + ".sha256").catch(() => {});
-      purged++;
+    if (st.mtimeMs >= cutoff) continue;
+    // metadata eligibility — same rule as the database tiers
+    try {
+      const backupId = path.basename(full);
+      const manifest = JSON.parse(await fsp.readFile(full.replace(/\.img\.enc$/, ".img.manifest.json"), "utf8"));
+      const sidecar = (await fsp.readFile(full + ".sha256", "utf8")).trim().split(/\s+/)[0].toLowerCase();
+      if (manifest.backupId !== backupId || manifest.type !== "images" || manifest.sha256?.toLowerCase() !== sidecar) {
+        log(`retention: ${backupId} NOT deletable — manifest/sidecar inconsistent`);
+        continue;
+      }
+    } catch {
+      log(`retention: ${path.basename(full)} NOT deletable — manifest or sidecar missing (never deletable)`);
+      continue;
     }
+    await fsp.unlink(full).catch(() => {});
+    await fsp.unlink(full + ".sha256").catch(() => {});
+    await fsp.unlink(full.replace(/\.img\.enc$/, ".img.manifest.json")).catch(() => {});
+    purged++;
   }
   return purged;
 }
 
 async function latestDbBackupName() {
-  const files = (await fsp.readdir(BACKUP_DIR)).filter((f) => /\.dump\.enc$/.test(f)).sort();
-  return files.length ? files[files.length - 1] : "none";
+  const files = (await collectFilesRecursive(path.join(BACKUP_DIR, "database")))
+    .filter((f) => /\.dump\.enc$/.test(f))
+    .sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
+  return files.length ? path.basename(files[files.length - 1]) : "none";
 }
 
 async function runBackup() {
@@ -185,14 +237,19 @@ async function runBackupInner() {
   // same-day skip: if today's archive already exists and the uploads set is
   // unchanged (same file count + per-file hashes), do not create a duplicate.
   const todayPrefix = `nassim-images-${new Date().toISOString().slice(0, 10)}`;
-  const existing = (await fsp.readdir(GATE_DIR)).filter((f) => f.startsWith(todayPrefix) && f.endsWith(".img.enc")).sort();
+  const existing = (await collectFilesRecursive(path.join(BACKUP_DIR, "images")))
+    .filter((f) => path.basename(f).startsWith(todayPrefix) && f.endsWith(".img.enc"))
+    .sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
   if (existing.length && !process.env.FORCE_IMAGE_BACKUP) {
     log(`today's archive already exists (${existing[existing.length - 1]}) — checking for changes`);
     // compare current uploads against that archive's header without writing:
     const { container: current } = await buildContainer();
     try {
       const key0 = fs.readFileSync(KEY_FILE);
-      const prior = parseContainer(decryptBuffer(key0, await fsp.readFile(path.join(GATE_DIR, existing[existing.length - 1]))));
+      // existing[] entries are already absolute paths (built from BACKUP_DIR);
+      // joining GATE_DIR onto them produced a doubled path (C:\...\C:\...) and
+      // silently disabled the same-day change comparison.
+      const prior = parseContainer(decryptBuffer(key0, await fsp.readFile(existing[existing.length - 1])));
       void key0;
       if (prior.header.length === count0(current)) {
         log(`no changes since ${existing[existing.length - 1]} — ALREADY BACKED UP today (use FORCE_IMAGE_BACKUP=1 to override)`);
@@ -206,7 +263,9 @@ async function runBackupInner() {
   const key = fs.readFileSync(KEY_FILE);
   if (key.length !== 32) throw new Error("Encryption key must be 32 bytes");
   const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
-  const encFile = path.join(BACKUP_DIR, `nassim-images-${stamp}.img.enc`);
+  const imagesDir = path.join(BACKUP_DIR, 'images', stamp.slice(0, 10));
+  fs.mkdirSync(imagesDir, { recursive: true });
+  const encFile = path.join(imagesDir, `nassim-images-${stamp}.img.enc`);
   const startedAt0 = new Date().toISOString();
   log(`image backup start (gated on DB backup ${dbLatest}) -> ${path.basename(encFile)}`);
 
@@ -258,7 +317,7 @@ async function runBackupInner() {
     dbGate: dbLatest,
     retention: { policy: "30-day built-in purge + GFS engine", purgedThisRun: purged },
   };
-  await fsp.writeFile(path.join(BACKUP_DIR, path.basename(encFile).replace(/\.enc$/, ".manifest.json")), JSON.stringify(manifest, null, 2));
+  await fsp.writeFile(encFile.replace(/\.enc$/, ".manifest.json"), JSON.stringify(manifest, null, 2));
   log("manifest written");
 }
 

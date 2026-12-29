@@ -22,17 +22,37 @@
 // deletion additionally requires explicit management approval
 // (RETENTION_MONTHLY_APPROVED=true or --approve-monthly-retention).
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { retentionEligible } from "./retention-eligibility.mjs";
+import { redactSecrets } from "./redact.mjs";
 
 const pexec = promisify(execFile);
 
 const PG_DUMP = "C:\\Program Files\\PostgreSQL\\18\\bin\\pg_dump.exe";
 const PG_RESTORE = "C:\\Program Files\\PostgreSQL\\18\\bin\\pg_restore.exe";
+const PSQL = "C:\\Program Files\\PostgreSQL\\18\\bin\\psql.exe";
+
+// Source-identity detection (provider-independent): the manifest must record
+// which server produced the dump, detected from the live connection — never a
+// hardcoded provider name. Reads only non-sensitive facts (version + dbname).
+async function detectSourceIdentity(url) {
+  const clean = url.replace(/^["']|["']$/g, "");
+  let dbName = "unknown", serverVersion = "unknown";
+  try { dbName = new URL(clean).pathname.replace(/^\//, "") || "unknown"; } catch { /* keep unknown */ }
+  try {
+    const r = await pexec(PSQL, [clean, "--no-psqlrc", "--tuples-only", "--no-align", "--command", "SELECT current_setting('server_version') || '|' || current_database()"], { timeout: 20_000 });
+    const [ver, db] = r.stdout.trim().split("|");
+    if (ver) serverVersion = ver;
+    if (db) dbName = db;
+  } catch { /* keep unknown — restore-test reports it as such */ }
+  return { dbName, serverVersion };
+}
 // Configuration loading order (production-ready; no hardcoded dev path required):
 //   1. BACKUP_DB_CONNECTION_FILE: ACL-restricted file containing ONLY the
 //      connection string (recommended for production deployment).
@@ -48,7 +68,13 @@ const DB_CONNECTION_FILE =
 const ENV_FILE = process.env.BACKUP_ENV_FILE || "V:\\14 SEPT WITH ONLY ORDER\\5-8-26\\backup 4-8-26\\nassim-main\\.env";
 const KEY_FILE = process.env.BACKUP_KEY_FILE || "V:\\AL-NASSIM-Private\\backup.key";
 const BACKUP_DIR = process.env.BACKUP_OUTPUT_DIR || "C:\\AL-NASSIM-Backups";
-const LOG_DIR = process.env.BACKUP_LOG_DIR || "C:\\AL-NASSIM-Backups\\logs";
+// Standalone ops (--decrypt) must never silently write into production logs.
+// If BACKUP_LOG_DIR is explicitly supplied it is always respected; otherwise
+// standalone runs log to an isolated OS-temp directory. Scheduled backup runs
+// keep the production default (unchanged behaviour).
+const IS_STANDALONE = process.argv.slice(2).includes("--decrypt");
+const LOG_DIR = process.env.BACKUP_LOG_DIR
+  || (IS_STANDALONE ? path.join(os.tmpdir(), "nassim-standalone-logs") : "C:\\AL-NASSIM-Backups\\logs");
 const RETENTION = { daily: 7, weekly: 8, monthly: 12 };
 const RETAIN_LAST_PER_TIER = 1; // never delete the last valid recovery point of a tier
 
@@ -68,10 +94,41 @@ function periodKey(tier) {
     : now.toISOString().slice(0, 10);
 }
 
+// recursive helpers for the hierarchical archive layout
+async function collectFilesRecursive(dir, out = []) {
+  for (const f of await fsp.readdir(dir).catch(() => [])) {
+    const full = path.join(dir, f);
+    const st = await fsp.stat(full).catch(() => null);
+    if (st?.isDirectory()) await collectFilesRecursive(full, out);
+    else if (st?.isFile()) out.push(full);
+  }
+  return out;
+}
+async function collectTierArchives(tierRoot) {
+  return (await collectFilesRecursive(tierRoot)).filter((f) => f.endsWith(".dump.enc"));
+}
+async function collectManifests(tierRoot) {
+  const manifests = [];
+  for (const f of await collectFilesRecursive(tierRoot)) {
+    if (!f.endsWith(".manifest.json")) continue;
+    try { manifests.push(JSON.parse(await fsp.readFile(f, "utf8"))); } catch { /* skip unreadable */ }
+  }
+  return manifests;
+}
+
 function log(msg) {
-  const line = `${new Date().toISOString()}  ${msg}`;
+  // Credential redaction happens at the single log chokepoint so every
+  // failure path (pg_dump/pg_restore/psql child errors, nested messages,
+  // stdout/stderr diagnostics) is covered. Sanitization never changes the
+  // values passed to PostgreSQL — only what is written to logs/console.
+  const line = `${new Date().toISOString()}  ${redactSecrets(msg)}`;
   console.log(line);
-  fs.appendFileSync(path.join(LOG_DIR, "backup.log"), line + "\n");
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    fs.appendFileSync(path.join(LOG_DIR, "backup.log"), line + "\n");
+  } catch (e) {
+    throw new Error(`cannot write log directory "${LOG_DIR}": ${e.code || e.message} — set BACKUP_LOG_DIR to an accessible directory`);
+  }
 }
 
 async function readDirectUrl() {
@@ -103,15 +160,122 @@ async function readDirectUrl() {
 }
 
 // ---------- single-instance lock (prevents overlapping runs) ----------
-function acquireLock(lockFile) {
-  if (fs.existsSync(lockFile)) {
-    const prev = Number(fs.readFileSync(lockFile, "utf8"));
-    if (Date.now() - prev < 30 * 60 * 1000) throw new Error("another backup run is in progress (lock held)");
-    log("stale lock found (>30 min) — reclaiming");
-  }
-  fs.writeFileSync(lockFile, String(Date.now()));
+// Lock file format v2 (JSON): { pid, host, op, startMs, ts }
+//   pid      — owning process id
+//   host     — owning machine (os.hostname()); locks from other hosts can
+//              never be liveness-verified here and are never reclaimed early
+//   op       — operation name ("backup") so unrelated tools don't reclaim
+//   startMs  — owning process start time (Date.now() - uptime*1000) to detect
+//              PID reuse: a live process whose start time differs from the
+//              recorded one is NOT the original owner
+//   ts       — lock creation time
+// Reclaim policy:
+//   - A lock whose owner is verifiably ALIVE is never reclaimed, whatever its
+//     age (fixes the 30-minute-blind-reclaim weakness).
+//   - A dead owner on this host is reclaimed immediately (fast recovery after
+//     crash/termination without waiting).
+//   - PID reuse is handled via the recorded startMs (checked via PowerShell
+//     only in the rare reclaim path; if verification is unavailable, the
+//     conservative legacy 30-minute rule applies).
+//   - Unparseable (legacy numeric) locks keep the legacy 30-minute rule.
+//   - Concurrent reclaim attempts are resolved by atomic O_EXCL creation.
+const LOCK_OP = "backup";
+const HOST = os.hostname();
+
+function processStartMs() { return Math.round(Date.now() - process.uptime() * 1000); }
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
 }
-function releaseLock(lockFile) { try { fs.unlinkSync(lockFile); } catch { /* ignore */ } }
+
+function ownerStartMatches(pid, startMs) {
+  // Returns true/false when verifiable, null when not verifiable on this host.
+  if (process.platform !== "win32") return null;
+  try {
+    const out = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-Command",
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CreationDate.ToFileTimeUtc()`],
+      { encoding: "utf8", timeout: 15_000, windowsHide: true },
+    ).trim();
+    if (!/^\d+$/.test(out)) return null;
+    // FILETIME -> epoch ms
+    const createdMs = Math.round(Number(out) / 10000 - 11644473600000);
+    return Math.abs(createdMs - startMs) < 5000;
+  } catch { return null; }
+}
+
+function pidIsOriginalOwner(lock) {
+  if (!pidAlive(lock.pid)) return false;
+  // A live process holds this pid — but is it the same process that created
+  // the lock (PID-reuse guard)? Compare process start times.
+  const match = ownerStartMatches(lock.pid, lock.startMs);
+  if (match === true) return true;
+  if (match === false) return false; // pid reused by a different process
+  return true; // cannot verify — trust the live pid conservatively
+}
+
+function createLockAtomic(lockFile, lock) {
+  // O_EXCL-style atomic create: exactly one contender wins.
+  try {
+    fs.writeFileSync(lockFile, JSON.stringify(lock), { flag: "wx" });
+    return true;
+  } catch (e) {
+    if (e.code === "EEXIST") return false;
+    throw e;
+  }
+}
+
+function acquireLock(lockFile) {
+  const mine = { pid: process.pid, host: HOST, op: LOCK_OP, startMs: processStartMs(), ts: Date.now() };
+  for (;;) {
+    if (createLockAtomic(lockFile, mine)) return mine;
+    // lock exists — inspect ownership
+    let prev;
+    try { prev = fs.readFileSync(lockFile, "utf8"); } catch { continue; } // vanished between checks — retry create
+    let lock = null;
+    try { lock = JSON.parse(prev); } catch { /* legacy numeric or garbage */ }
+    if (lock && typeof lock.pid === "number" && lock.host && lock.op === LOCK_OP) {
+      if (lock.host !== HOST) {
+        // another machine — liveness can never be proven here: conservative rule
+        if (Date.now() - lock.ts < 30 * 60 * 1000) throw new Error(`another backup run is in progress on host "${lock.host}" (lock held)`);
+        log(`stale lock from foreign host "${lock.host}" (>30 min) — reclaiming`);
+      } else if (pidIsOriginalOwner(lock)) {
+        throw new Error(`another backup run is in progress (lock held by pid ${lock.pid} started ${new Date(lock.startMs).toISOString()})`);
+      } else {
+        log(`abandoned lock reclaimed — owner pid ${lock.pid} is not running (age ${Math.round((Date.now() - lock.ts) / 1000)}s)`);
+      }
+    } else {
+      // legacy/garbage content: keep the legacy conservative 30-minute rule
+      const legacyTs = Number(String(prev).trim());
+      if (Number.isFinite(legacyTs) && Date.now() - legacyTs < 30 * 60 * 1000) {
+        throw new Error("another backup run is in progress (lock held)");
+      }
+      log("stale legacy lock found (>30 min) — reclaiming");
+    }
+    // attempt reclaim via ATOMIC rename-over (never unlink-then-create: two
+    // contenders could otherwise delete each other's fresh locks). The winner
+    // is decided afterwards by re-reading: if the file no longer holds OUR
+    // content, a concurrent contender won and we must treat it as the owner.
+    const tmp = `${lockFile}.reclaim.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+    fs.writeFileSync(tmp, JSON.stringify(mine));
+    try { fs.renameSync(tmp, lockFile); } catch { try { fs.unlinkSync(tmp); } catch { /* gone */ } continue; }
+    try {
+      const nowLock = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+      if (nowLock && nowLock.pid === mine.pid && nowLock.host === mine.host && nowLock.ts === mine.ts) return mine; // we own it
+    } catch { /* vanished — retry */ }
+    // lost the race — loop and re-evaluate (the winner is a live process)
+  }
+}
+
+function releaseLock(lockFile, mine) {
+  try {
+    const cur = fs.readFileSync(lockFile, "utf8");
+    const lock = JSON.parse(cur);
+    // only remove the lock if it is still OURS (never delete a successor's lock)
+    if (lock && lock.pid === process.pid && lock.host === HOST && lock.op === LOCK_OP) fs.unlinkSync(lockFile);
+  } catch { /* ignore */ }
+}
 
 // ---------- AES-256-GCM ----------
 // File format: MAGIC (8B) | VERSION (1B) | IV (12B) | TAG (16B) | ciphertext
@@ -141,34 +305,34 @@ async function runBackup(tier = "daily") {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   fs.mkdirSync(LOG_DIR, { recursive: true });
   const lockFile = path.join(LOG_DIR, "backup.lock");
-  acquireLock(lockFile);
+  const mine = acquireLock(lockFile);
   try {
     return await runBackupInner(tier);
   } finally {
-    releaseLock(lockFile);
+    releaseLock(lockFile, mine);
   }
 }
 
 async function runBackupInner(tier) {
   const prefix = tier === "daily" ? "nassim-" : `nassim-${tier}-`;
+  const tierRoot = path.join(BACKUP_DIR, "database", tier);
   // ---- dedupe: never create unnecessary weekly/monthly recovery points ----
   if (tier !== "daily") {
     const pk = periodKey(tier);
-    for (const f of await fsp.readdir(BACKUP_DIR)) {
-      if (f.startsWith(prefix) && f.endsWith(".manifest.json")) {
-        try {
-          const m = JSON.parse(await fsp.readFile(path.join(BACKUP_DIR, f), "utf8"));
-          if (m.tier === tier && m.periodKey === pk) {
-            log(`${tier} backup for ${pk} already exists and is manifest-verified (${path.basename(m.manifestPath || f)}) — skipping`);
-            return { skipped: true, tier, periodKey: pk };
-          }
-        } catch { /* unreadable manifest: treat as absent */ }
+    for (const m of await collectManifests(tierRoot)) {
+      if (m.tier === tier && m.periodKey === pk) {
+        log(`${tier} backup for ${pk} already exists and is manifest-verified (${m.backupId}) — skipping`);
+        return { skipped: true, tier, periodKey: pk };
       }
     }
   }
   const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
   const startedAt = new Date().toISOString();
-  const base = path.join(BACKUP_DIR, `${prefix}${stamp}`);
+  // hierarchical layout: database/<tier>/<YYYY-MM-DD or YYYY-MM>/archive files
+  const dateDir = tier === "monthly" ? stamp.slice(0, 7) : stamp.slice(0, 10);
+  const targetDir = path.join(tierRoot, dateDir);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const base = path.join(targetDir, `${prefix}${stamp}`);
   const dumpFile = base + ".dump";
   const encFile = base + ".dump.enc";
 
@@ -215,39 +379,62 @@ async function runBackupInner(tier) {
   //    never delete another tier's recovery points. The last valid recovery
   //    point of the tier is always kept, and if no valid archive remains the
   //    tier is never emptied.
+  //
+  //    AUDIT HARDENING (2026-12-27, premature-deletion finding):
+  //    a) RUN-CLASS ISOLATION — runs flagged RETENTION_ENABLED=false
+  //       (manual/verification jobs from the daemon) skip retention entirely.
+  //    b) METADATA ELIGIBILITY — only archives whose sibling manifest exists,
+  //       classifies them as a verified same-tier database recovery point and
+  //       whose sha256 sidecar matches are ever deletable. Unverifiable
+  //       archives are retained regardless of age (see retention-eligibility.mjs).
   const tierPrefix = tier === "daily" ? "nassim-" : `nassim-${tier}-`;
   const monthlyApproved =
     process.env.RETENTION_MONTHLY_APPROVED === "true" || process.argv.includes("--approve-monthly-retention");
-  // Daily tier matches ONLY unprefixed archives (regex, not prefix — the
-  // prefix "nassim-" would also match weekly/monthly/images archives).
-  const tierFilter =
-    tier === "daily"
-      ? (f) => /^nassim-\d{4}-\d{2}-\d{2}/.test(f)
-      : (f) => f.startsWith(tierPrefix);
-  const tierFiles = (await fsp.readdir(BACKUP_DIR))
-    .filter((f) => tierFilter(f) && f.endsWith(".dump.enc"))
-    .sort(); // timestamped names sort chronologically
+  const retentionEnabled = process.env.RETENTION_ENABLED !== "false";
   let purged = 0;
-  const keep = RETENTION[tier];
-  let deletable = Math.max(0, tierFiles.length - keep);
-  deletable = Math.min(deletable, Math.max(0, tierFiles.length - RETAIN_LAST_PER_TIER)); // never delete the last valid recovery point
-  if (tier === "monthly" && !monthlyApproved) deletable = 0; // monthly deletion is approval-controlled
-  for (const f of tierFiles.slice(0, deletable)) {
-    const full = path.join(BACKUP_DIR, f);
-    await fsp.unlink(full).catch(() => {});
-    await fsp.unlink(full + ".sha256").catch(() => {});
-    await fsp.unlink(full.replace(/\.dump\.enc$/, ".manifest.json")).catch(() => {});
-    purged++;
-    log(`retention[${tier}]: deleted ${f} (audit trail in backup.log + retention report)`);
+  let tierFiles = [];
+  if (!retentionEnabled) {
+    log(`retention[${tier}]: disabled for this run (class=${process.env.BACKUP_RUN_CLASS || "manual"}) — no recovery point examined or deleted`);
+  } else {
+    // Daily tier matches ONLY unprefixed archives (regex, not prefix — the
+    // prefix "nassim-" would also match weekly/monthly/images archives).
+    const tierFilter =
+      tier === "daily"
+        ? (f) => /^nassim-\d{4}-\d{2}-\d{2}/.test(f)
+        : (f) => f.startsWith(tierPrefix);
+    const allTierFiles = (await collectTierArchives(path.join(BACKUP_DIR, "database", tier)))
+      .filter((f) => tierFilter(path.basename(f)) && f.endsWith(".dump.enc"))
+      .sort((a, b) => path.basename(a).localeCompare(path.basename(b))); // by archive name = chronological, regardless of subfolder layout
+    const eligible = [];
+    for (const full of allTierFiles) {
+      const verdict = await retentionEligible(full, tier);
+      if (verdict.eligible) eligible.push(full);
+      else log(`retention[${tier}]: ${path.basename(full)} NOT deletable — ${verdict.reason}`);
+    }
+    const keep = RETENTION[tier];
+    let deletable = Math.max(0, eligible.length - keep);
+    deletable = Math.min(deletable, Math.max(0, eligible.length - RETAIN_LAST_PER_TIER)); // never delete the last valid recovery point
+    if (tier === "monthly" && !monthlyApproved) deletable = 0; // monthly deletion is approval-controlled
+    for (const full of eligible.slice(0, deletable)) {
+      await fsp.unlink(full).catch(() => {});
+      await fsp.unlink(full + ".sha256").catch(() => {});
+      await fsp.unlink(full.replace(/\.dump\.enc$/, ".manifest.json")).catch(() => {});
+      purged++;
+      log(`retention[${tier}]: deleted ${path.basename(full)} (audit trail in backup.log + retention report)`);
+    }
+    if (tier === "monthly" && !monthlyApproved) {
+      log(`retention[monthly]: deletion approval not granted — monthly recovery points retained regardless of count`);
+    }
+    tierFiles = allTierFiles; // for the summary log below
   }
   if (tier === "monthly" && !monthlyApproved) {
     log(`retention[monthly]: deletion approval not granted — monthly recovery points retained regardless of count`);
   }
   // Stray plaintext dumps from interrupted runs — any tier, removed after 24h.
-  for (const f of await fsp.readdir(BACKUP_DIR)) {
-    if (/^nassim.*\.dump$/.test(f)) {
-      const st = await fsp.stat(path.join(BACKUP_DIR, f)).catch(() => null);
-      if (st && Date.now() - st.mtimeMs > 24 * 3600 * 1000) { await fsp.unlink(path.join(BACKUP_DIR, f)).catch(() => {}); purged++; }
+  for (const full of await collectFilesRecursive(path.join(BACKUP_DIR, "database"))) {
+    if (/^nassim.*\.dump$/.test(path.basename(full))) {
+      const st = await fsp.stat(full).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 24 * 3600 * 1000) { await fsp.unlink(full).catch(() => {}); purged++; }
     }
   }
   log(`retention[${tier}]: kept ${tierFiles.length - purged}/${RETENTION[tier]} configured, purged ${purged}; backup COMPLETE`);
@@ -256,6 +443,7 @@ async function runBackupInner(tier) {
   //    source database identified by endpoint host only, credentials stripped).
   let host = "unknown";
   try { host = new URL(url.replace(/^["']|["']$/g, "")).host; } catch { /* keep unknown */ }
+  const identity = await detectSourceIdentity(url);
   const manifest = {
     backupId: path.basename(base),
     type: "database",
@@ -265,6 +453,8 @@ async function runBackupInner(tier) {
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - Date.parse(startedAt),
     sourceDbHost: host,
+    sourceDbName: identity.dbName,
+    sourceDbVersion: identity.serverVersion,
     plainSize: dumpSize,
     encryptedSize: blob.length,
     sha256: sha,
@@ -273,7 +463,7 @@ async function runBackupInner(tier) {
     retention: { policy: `per-tier keep daily=${RETENTION.daily}/weekly=${RETENTION.weekly}/monthly=${RETENTION.monthly} (approval-gated); GFS engine available (nassim-retention-gfs.mjs)`, purgedThisRun: purged },
     manifestPath: null,
   };
-  const manifestFile = path.join(BACKUP_DIR, `${path.basename(base)}.manifest.json`);
+  const manifestFile = path.join(path.dirname(base), `${path.basename(base)}.manifest.json`);
   manifest.manifestPath = manifestFile;
   await fsp.writeFile(manifestFile, JSON.stringify(manifest, null, 2));
   log(`manifest written: ${path.basename(manifestFile)}`);

@@ -70,13 +70,26 @@ async function main() {
 
   let latest = arg("archive");
   if (!latest) {
-    const files = (await fsp.readdir(BACKUP_DIR)).filter((f) => /^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)).sort();
+    const collect = async (dir, out = []) => {
+      for (const f of await fsp.readdir(dir).catch(() => [])) {
+        const full = path.join(dir, f);
+        const st = await fsp.stat(full).catch(() => null);
+        if (st?.isDirectory()) await collect(full, out);
+        else if (st?.isFile() && /^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)) out.push(full);
+      }
+      return out;
+    };
+    const statAll = await Promise.all((await collect(BACKUP_DIR)).map(async (f) => ({ f, m: (await fsp.stat(f)).mtimeMs })));
+    const files = statAll.sort((a, b) => a.m - b.m).map((x) => x.f); // newest by mtime, not filename
     if (!files.length) throw new Error("no database archives found");
-    latest = path.join(BACKUP_DIR, files[files.length - 1]);
+    latest = files[files.length - 1];
   }
   log(`restore test using archive: ${path.basename(latest)}`);
 
-  const manifestFile = latest.replace(/\.enc$/, ".manifest.json");
+  // AUDIT FIX (2026-12-28): strip the full ".dump.enc" suffix — the previous
+  // `.enc` replace produced "<id>.dump.manifest.json" (never exists), so the
+  // manifest was silently skipped for every dump archive.
+  const manifestFile = latest.replace(/\.dump\.enc$/, ".manifest.json");
   let manifest = null;
   if (fs.existsSync(manifestFile)) {
     manifest = JSON.parse(await fsp.readFile(manifestFile, "utf8"));
@@ -143,21 +156,27 @@ async function main() {
       log(`tables restored: ${tables.length}; key tables present: ${keyPresent.length}/${KEY_TABLES.length}`);
 
       stages.referential = {
-        orphanedOrderItems: Number(await sql(scratchName, `SELECT count(*) FROM "OrderItem" oi LEFT JOIN "Product" p ON p.id = oi."productId" WHERE p.id IS NULL;`).catch(() => "n/a")),
-        orphanedCartItems: Number(await sql(scratchName, `SELECT count(*) FROM "CartItem" ci LEFT JOIN "Product" p ON p.id = ci."productId" WHERE p.id IS NULL;`).catch(() => "n/a")),
+        orphanedOrderItems: Number(await sql(scratchName, `SELECT count(*) FROM "OrderItem" oi LEFT JOIN "Product" p ON p.id = oi."productId" WHERE oi."productId" IS NOT NULL AND p.id IS NULL;`).catch(() => "n/a")),
+        orphanedCartItems: Number(await sql(scratchName, `SELECT count(*) FROM "CartItem" ci LEFT JOIN "Product" p ON p.id = ci."productId" WHERE ci."productId" IS NOT NULL AND p.id IS NULL;`).catch(() => "n/a")),
       };
       log(`referential: ${JSON.stringify(stages.referential)}`);
 
       const durationMs = Date.now() - startedAt;
       const verdict = keyPresent.length === KEY_TABLES.length && stages.referential.orphanedOrderItems !== "n/a" ? "PASS" : "REVIEW";
+      // Source provider/version detected from the archive's own manifest
+      // (recorded by nassim-backup.mjs at dump time from the live connection)
+      // — never a hardcoded provider name. Older manifests simply don't have
+      // the field, and are reported as such.
+      const sourceDbVersion = manifest?.sourceDbVersion ?? "not recorded (pre-2026-12-28 manifest)";
+      const sourceDbName = manifest?.sourceDbName ?? manifest?.backupId ?? "unknown";
       const report = {
         testDate: new Date().toISOString(), archive: path.basename(latest),
         manifestChecked: Boolean(manifest), sha256Verified: true, decryptVerified: true, tocValidated: true,
-        sourceDbVersion: "PostgreSQL 18.7 (Neon)", localPgVersion: stages.localServerVersion,
+        sourceDbVersion, sourceDbName, localPgVersion: stages.localServerVersion,
         versionSkewWorkaround: stages.restoreSkewWorkaround,
         scratchDatabase: scratchName, tableCount: tables.length, rowCounts,
         referential: stages.referential, decryptMs: stages.decryptMs, restoreMs: stages.restoreMs, totalMs: durationMs,
-        verdict, note: "Neon-originated export restored into local PostgreSQL — cross-environment recovery independent of Neon.",
+        verdict, note: `Source server "${sourceDbVersion}" (db: ${sourceDbName}) restored into local PostgreSQL ${stages.localServerVersion ?? ""} — provider-independent recovery.`,
       };
       const rp = path.join(LOG_DIR, `restore-test-${Date.now()}.json`);
       await fsp.writeFile(rp, JSON.stringify(report, null, 2));

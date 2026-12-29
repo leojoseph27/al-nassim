@@ -120,7 +120,10 @@ export async function POST(req: Request) {
     if (batch.length < BATCH) break;
   }
   const liveOrderNumbers = new Set(liveOrders.values());
-  const liveSecurityNumbers = new Set((await prisma.orderSecurity.findMany({ select: { orderNumber: true } })).map((x) => x.orderNumber));
+  const liveSecurityRows = await prisma.orderSecurity.findMany({ select: { orderNumber: true, tokenHash: true, idempotencyKey: true } });
+  const liveSecurityNumbers = new Set(liveSecurityRows.map((x) => x.orderNumber));
+  const liveTokenHashes = new Set(liveSecurityRows.map((x) => x.tokenHash));
+  const liveIdempotencyKeys = new Set(liveSecurityRows.filter((x) => x.idempotencyKey).map((x) => x.idempotencyKey as string));
   const liveProductIds = new Set((await prisma.product.findMany({ select: { id: true } })).map((p) => p.id));
   const liveUserIds = new Set((await prisma.user.findMany({ select: { id: true } })).map((u) => u.id));
   const report = {
@@ -136,12 +139,20 @@ export async function POST(req: Request) {
     securityConflicts: 0,
   };
 
+  const seenIds = new Set<number>();
+  const seenNumbers = new Set<string>();
   for (let index = 0; index < archived.length; index++) {
     const o = archived[index];
     if (!o || typeof o !== "object" || typeof o.id !== "number" || typeof o.orderNumber !== "string" || !o.orderNumber) {
       report.invalid.push({ index, reason: "missing id or orderNumber" });
       continue;
     }
+    if (seenIds.has(o.id) || seenNumbers.has(o.orderNumber)) {
+      report.invalid.push({ index, reason: `duplicate ${seenIds.has(o.id) ? `id ${o.id}` : `orderNumber ${o.orderNumber}`} within the archive — row skipped` });
+      continue;
+    }
+    seenIds.add(o.id);
+    seenNumbers.add(o.orderNumber);
     if (!o.customerName || typeof o.customerName !== "string") {
       report.invalid.push({ index, reason: "missing customerName" });
       continue;
@@ -181,68 +192,80 @@ export async function POST(req: Request) {
   let historyCreated = 0;
   let securityCreated = 0;
   const skippedDetails: string[] = [];
-  for (const o of archived) {
-    if (!o || typeof o.id !== "number" || typeof o.orderNumber !== "string" || !o.orderNumber || !o.customerName) continue;
-    if (liveOrders.has(o.id) || liveOrderNumbers.has(o.orderNumber)) continue;
+  /* Atomic import: every create runs inside one interactive transaction, so a
+     failure mid-archive rolls the whole import back instead of leaving a
+     partial restore behind. Unique-violation guards below make retries safe. */
+  await prisma.$transaction(async (tx) => {
+    const txSeenIds = new Set<number>();
+    const txSeenNumbers = new Set<string>();
+    for (const o of archived) {
+      if (!o || typeof o.id !== "number" || typeof o.orderNumber !== "string" || !o.orderNumber || !o.customerName) continue;
+      if (liveOrders.has(o.id) || liveOrderNumbers.has(o.orderNumber)) continue;
+      if (txSeenIds.has(o.id) || txSeenNumbers.has(o.orderNumber)) continue; // duplicate archive row — validation already reported it
+      txSeenIds.add(o.id);
+      txSeenNumbers.add(o.orderNumber);
 
-    const { id, items, statusHistory, userId, ...scalars } = o;
-    let effectiveUserId: number | null = null;
-    if (typeof userId === "number" && liveUserIds.has(userId)) effectiveUserId = userId;
-    else if (typeof userId === "number") skippedDetails.push(`${o.orderNumber}: original userId ${userId} not present — order restored with userId null (original fields preserved)`);
+      const { id, items, statusHistory, notifications, userId, ...scalars } = o;
+      let effectiveUserId: number | null = null;
+      if (typeof userId === "number" && liveUserIds.has(userId)) effectiveUserId = userId;
+      else if (typeof userId === "number") skippedDetails.push(`${o.orderNumber}: original userId ${userId} not present — order restored with userId null (original fields preserved)`);
 
-    const createData = {
-      
-        ...(scalars as object),
-        id,
-        userId: effectiveUserId,
-        items: {
-          create: (items ?? []).map((item) => {
-            const { id: _itemId, orderId: _orderId, ...itemFields } = item;
-            const ITEM_STATUSES = new Set(["PENDING", "AVAILABLE", "UNAVAILABLE", "REMOVED_AFTER_CONFIRMATION", "DELIVERED"]);
-            if (typeof itemFields.itemStatus === "string" && !ITEM_STATUSES.has(itemFields.itemStatus)) itemFields.itemStatus = "PENDING";
-            const productId = typeof item.productId === "number" && liveProductIds.has(item.productId) ? item.productId : null;
-            return {
-              slug: item.slug ?? "",
-              name: item.name ?? "",
-              image: item.image ?? "",
-              price: (item.price ?? 0) as string | number,
-              quantity: item.quantity ?? 1,
-              itemStatus: (itemFields.itemStatus ?? undefined) as never,
-              productId,
-            };
-          }),
-        },
-    } as unknown as Parameters<typeof prisma.order.create>[0]["data"];
-    const order = await prisma.order.create({ data: createData });
-    created++;
-    itemsCreated += (items ?? []).length;
-    if ((statusHistory ?? []).length) {
-      await prisma.orderStatusEvent.createMany({
-        data: (statusHistory ?? []).map((h) => ({
-          orderId: order.id,
-          status: (VALID_STATUSES.has(h.status ?? "") ? h.status : "PENDING") as never,
-          note: h.note ?? "",
-          ...(h.createdAt ? { createdAt: new Date(h.createdAt) } : {}),
-        })),
-      });
-      historyCreated += (statusHistory ?? []).length;
+      const createData = {
+
+          ...(scalars as object),
+          id,
+          userId: effectiveUserId,
+          items: {
+            create: (items ?? []).map((item) => {
+              const { id: _itemId, orderId: _orderId, ...itemFields } = item;
+              const ITEM_STATUSES = new Set(["PENDING", "AVAILABLE", "UNAVAILABLE", "REMOVED_AFTER_CONFIRMATION", "DELIVERED"]);
+              if (typeof itemFields.itemStatus === "string" && !ITEM_STATUSES.has(itemFields.itemStatus)) itemFields.itemStatus = "PENDING";
+              const productId = typeof item.productId === "number" && liveProductIds.has(item.productId) ? item.productId : null;
+              return {
+                slug: item.slug ?? "",
+                name: item.name ?? "",
+                image: item.image ?? "",
+                price: (item.price ?? 0) as string | number,
+                quantity: item.quantity ?? 1,
+                itemStatus: (itemFields.itemStatus ?? undefined) as never,
+                productId,
+              };
+            }),
+          },
+      } as unknown as Parameters<typeof tx.order.create>[0]["data"];
+      const order = await tx.order.create({ data: createData });
+      created++;
+      itemsCreated += (items ?? []).length;
+      if ((statusHistory ?? []).length) {
+        await tx.orderStatusEvent.createMany({
+          data: (statusHistory ?? []).map((h) => ({
+            orderId: order.id,
+            status: (VALID_STATUSES.has(h.status ?? "") ? h.status : "PENDING") as never,
+            note: h.note ?? "",
+            ...(h.createdAt ? { createdAt: new Date(h.createdAt) } : {}),
+          })),
+        });
+        historyCreated += (statusHistory ?? []).length;
+      }
     }
-  }
 
-  for (const s of securityRows) {
-    if (!s || typeof s.orderNumber !== "string" || typeof s.tokenHash !== "string") continue;
-    if (liveSecurityNumbers.has(s.orderNumber)) continue;
-    // Only attach security rows to orders that exist after this restore.
-    if (!liveOrderNumbers.has(s.orderNumber) && !archived.some((o) => o.orderNumber === s.orderNumber)) continue;
-    try {
-      await prisma.orderSecurity.create({
+    for (const s of securityRows) {
+      if (!s || typeof s.orderNumber !== "string" || typeof s.tokenHash !== "string") continue;
+      if (liveSecurityNumbers.has(s.orderNumber)) continue;
+      // Only attach security rows to orders that exist after this restore.
+      if (!liveOrderNumbers.has(s.orderNumber) && !archived.some((o) => o.orderNumber === s.orderNumber)) continue;
+      // Pre-filter unique collisions (tokenHash/idempotencyKey) — throwing inside
+      // the transaction would abort the whole import.
+      if (liveTokenHashes.has(s.tokenHash)) { report.securityConflicts++; continue; }
+      if (s.idempotencyKey && liveIdempotencyKeys.has(s.idempotencyKey)) { report.securityConflicts++; continue; }
+      await tx.orderSecurity.create({
         data: { orderNumber: s.orderNumber, tokenHash: s.tokenHash, idempotencyKey: s.idempotencyKey ?? null },
       });
+      liveTokenHashes.add(s.tokenHash);
+      if (s.idempotencyKey) liveIdempotencyKeys.add(s.idempotencyKey);
       securityCreated++;
-    } catch {
-      /* unique tokenHash/idempotencyKey collision — row skipped, reported in conflicts count */
     }
-  }
+  }, { maxWait: 10_000, timeout: 300_000 });
 
   return NextResponse.json({
     ok: true,

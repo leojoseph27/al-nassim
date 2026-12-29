@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
@@ -20,11 +21,22 @@ export const DEVICES_CONFIG = path.join(path.dirname(fileURLToPath(import.meta.u
 export const BACKUP_SOURCE_DIR = "C:\\AL-NASSIM-Backups";
 export const TOOLS_LOG_DIR = process.env.BACKUP_LOG_DIR || "C:\\AL-NASSIM-Backups\\logs";
 
+// Standalone/simulation runs (dry-run retention, verification tools) must not
+// silently write into production logs. Callers may set an isolated log
+// directory at runtime; an explicit BACKUP_LOG_DIR always wins.
+export const STANDALONE_LOG_DIR = path.join(os.tmpdir(), "nassim-standalone-logs");
+let toolsLogDirOverride = null;
+export function setToolsLogDir(dir) { toolsLogDirOverride = dir; }
+export function effectiveToolsLogDir() {
+  return process.env.BACKUP_LOG_DIR || toolsLogDirOverride || TOOLS_LOG_DIR;
+}
+
 export function now() { return new Date().toISOString(); }
 export function log(file, msg) {
   const line = `${new Date().toISOString()}  ${msg}`;
   console.log(line);
-  try { fs.appendFileSync(path.join(TOOLS_LOG_DIR, file), line + "\n"); } catch { /* non-fatal */ }
+  const dir = effectiveToolsLogDir();
+  try { fs.mkdirSync(dir, { recursive: true }); fs.appendFileSync(path.join(dir, file), line + "\n"); } catch { /* non-fatal */ }
 }
 
 export async function loadConfig() {
@@ -104,36 +116,33 @@ async function dirSize(root) {
 }
 
 // --- archive discovery -------------------------------------------------------
+// Hierarchical layout (2026-12-27): <root>/database/{daily|weekly|monthly}/<date>/
+// and <root>/images/<date>/ — plus legacy flat files in the root. The scanner
+// walks recursively so every consumer keeps working regardless of layout.
 export async function listVerifiedArchives(sourceDir = BACKUP_SOURCE_DIR) {
-  let out = { db: [], images: [] };
-  out = await scanFlat(sourceDir);
-  // device-root layout (database/ + images/ subdirectories): scan those when
-  // the root itself holds no archives (e.g. Drive A/B initialised devices)
-  if (!out.db.length && !out.images.length && fs.existsSync(path.join(sourceDir, "database"))) {
-    const dbOut = await scanFlat(path.join(sourceDir, "database"));
-    const imgOut = await scanFlat(path.join(sourceDir, "images"));
-    out = { db: dbOut.db, images: imgOut.images };
-  }
-  return out;
+  const db = [], images = [];
+  await walkArchives(sourceDir, 0, db, images);
+  db.sort((a, b) => a.mtime - b.mtime);
+  images.sort((a, b) => a.mtime - b.mtime);
+  return { db, images };
 }
 
-async function scanFlat(sourceDir) {
-  const out = { db: [], images: [] };
-  for (const f of await fsp.readdir(sourceDir).catch(() => [])) {
-    const full = path.join(sourceDir, f);
+async function walkArchives(dir, depth, db, images) {
+  if (depth > 4) return;
+  for (const f of await fsp.readdir(dir).catch(() => [])) {
+    const full = path.join(dir, f);
     const st = await fsp.stat(full).catch(() => null);
-    if (!st || !st.isFile()) continue;
-    if (/^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)) {
-      const ok = fs.existsSync(full + ".sha256");
-      out.db.push({ file: f, full, size: st.size, mtime: st.mtimeMs, hasSidecar: ok });
+    if (!st) continue;
+    if (st.isDirectory()) {
+      // skip unrelated subdirectories (device staging trees etc.)
+      if (f === "logs" || f === "Recovery-Workspace" || f.startsWith("Drive-")) continue;
+      await walkArchives(full, depth + 1, db, images);
+    } else if (/^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)) {
+      db.push({ file: f, full, size: st.size, mtime: st.mtimeMs, hasSidecar: fs.existsSync(full + ".sha256") });
     } else if (/^nassim-images-.*\.img\.enc$/.test(f)) {
-      const ok = fs.existsSync(full + ".sha256");
-      out.images.push({ file: f, full, size: st.size, mtime: st.mtimeMs, hasSidecar: ok });
+      images.push({ file: f, full, size: st.size, mtime: st.mtimeMs, hasSidecar: fs.existsSync(full + ".sha256") });
     }
   }
-  out.db.sort((a, b) => a.mtime - b.mtime);
-  out.images.sort((a, b) => a.mtime - b.mtime);
-  return out;
 }
 
 

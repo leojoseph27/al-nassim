@@ -18,6 +18,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // Secrets stay on C: (alert-config.json + its API key file, ACL-restricted, outside Git).
@@ -78,11 +79,29 @@ async function main() {
   if (!failed) statusOutput = await fs.promises.readFile(path.join(LOG, "backup-health-report.json"), "utf8").catch(() => statusOutput);
 
   if (failed) {
-    const trimmed = statusOutput.split(NL).filter(Boolean).slice(-12).join(NL);
-    const r = await sendAlert("AL-NASSIM BACKUP ALERT — problem detected",
-      `The backup status check reported problems at ${new Date().toISOString()}.\n\n${trimmed}\n\nRun: node "V:\\14 SEPT WITH ONLY ORDER\\5-8-26\\backup 4-8-26\\nassim-main\\scripts\\backup\\nassim-backup-status.mjs"`, cfg, apiKey);
-    log(`ALERT delivery: status=${r.status} ok=${r.ok} body=${r.body}`);
+    // Flood prevention: the same unresolved CRITICAL incident emails at most
+    // once per 12 h. The signature is the set of critical lines in the status
+    // output — a NEW or CHANGED incident always alerts immediately, and the
+    // suppression resets as soon as status returns to WARNING/HEALTHY.
+    const criticalLines = statusOutput.split(NL).filter((l) => l.startsWith("!!"));
+    const signature = crypto.createHash("sha256").update(criticalLines.join("|") || statusOutput.slice(-200)).digest("hex").slice(0, 16);
+    const stateFile = path.join(path.dirname(LOG), "critical-alert-state.json");
+    let state = {};
+    try { state = JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { /* first run */ }
+    const now = Date.now();
+    const suppress = state.signature === signature && state.lastSentAt && now - state.lastSentAt < 12 * 3600_000;
+    if (suppress) {
+      log(`CRITICAL condition unchanged (sig ${signature}) — alert already sent ${Math.round((now - state.lastSentAt) / 3600000)} h ago; suppressing repeat email`);
+    } else {
+      const trimmed = statusOutput.split(NL).filter(Boolean).slice(-12).join(NL);
+      const r = await sendAlert("AL-NASSIM BACKUP ALERT — CRITICAL",
+        `Backup status is CRITICAL at ${new Date().toISOString()}.\n\n${trimmed}\n\nRecommended action: inspect C:\\AL-NASSIM-Backups\\logs\\ and re-run the affected backup. Run: node "V:\\14 SEPT WITH ONLY ORDER\\5-8-26\\backup 4-8-26\\nassim-main\\scripts\\backup\\nassim-backup-status.mjs"`, cfg, apiKey);
+      log(`ALERT delivery: status=${r.status} ok=${r.ok} body=${r.body}`);
+      fs.writeFileSync(stateFile, JSON.stringify({ signature, lastSentAt: now }));
+    }
   } else {
+    // reset suppression once healthy again
+    try { fs.unlinkSync(path.join(path.dirname(LOG), "critical-alert-state.json")); } catch { /* absent */ }
     log("status healthy — no alert sent");
   }
   // always exit with the status result so scheduled tasks record reality

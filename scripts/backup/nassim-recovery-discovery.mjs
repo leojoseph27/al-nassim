@@ -60,7 +60,7 @@ export async function discoverRecoverySecrets(opts = {}) {
     return { present, missing, values: present.reduce((acc, v) => ((acc[v] = env[v]), acc), {}) };
   }
 
-  const g02 = envGroup("R-02", "Database credentials (Neon)", ["DATABASE_URL", "DIRECT_URL", "DATABASE_URL_UNPOOLED", "NEON_BRANCH"], "live DB access; backup source", "critical");
+  const g02 = envGroup("R-02", "Database credentials (primary PostgreSQL)", ["DATABASE_URL", "DIRECT_URL", "DATABASE_URL_UNPOOLED", "NEON_BRANCH"], "live DB access; backup source", "critical");
   const g03 = envGroup("R-03", "JWT signing secret + session name", ["JWT_SECRET", "SESSION_COOKIE_NAME"], "application sessions", "critical");
   const g04 = envGroup("R-04", "Application configuration", ["APP_BASE_URL", "APP_URL", "TRUSTED_PUBLIC_HOSTS"], "application recovery", "high");
   const g05 = envGroup("R-05", "Seed/admin credentials", ["ADMIN_SEED_EMAIL", "ADMIN_SEED_PASSWORD", "SUPERADMIN_SEED_EMAIL", "SUPERADMIN_SEED_PASSWORD", "STAFF_SEED_EMAIL", "STAFF_SEED_PASSWORD", "STORE_ORDERS_STAFF_EMAIL", "STORE_ORDERS_STAFF_PASSWORD"], "platform admin login after restore", "high");

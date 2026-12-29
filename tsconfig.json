@@ -31,10 +31,11 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".next-build-validate/types/**/*.ts",
     ".next-test/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-build-validate/types/**/*.ts"
+    ".next-scratch/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",

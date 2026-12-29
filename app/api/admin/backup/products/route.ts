@@ -110,15 +110,54 @@ export async function GET() {
   }
 
   const exportedAt = new Date().toISOString();
+
+  /* COMPLETE catalog master tables (schema v2). Departments, Sections,
+     Categories and Subcategories are exported in FULL — every row, every
+     column — including unused/unreferenced/inactive records, so a fresh
+     database recovers the entire catalog structure. No filtering by product,
+     subcategory or department usage. Other optional product references
+     (brand, material, supplier, unit, country, tax, custom attributes)
+     remain dependency-scoped: they ship only when actually referenced by an
+     exported product (documented contract). */
+  const [categories, subcategories, departments, sections] = await Promise.all([
+    prisma.category.findMany({ orderBy: { id: "asc" } }),
+    prisma.subcategory.findMany({ orderBy: { id: "asc" } }),
+    prisma.department.findMany({ orderBy: { id: "asc" } }),
+    prisma.section.findMany({ orderBy: { id: "asc" } }),
+  ]);
+  // other optional product references — exported only when actually referenced
+  const refIds = (key: string) => [...new Set(products.map((p) => (p as Record<string, unknown>)[key]).filter((v): v is number => typeof v === "number"))];
+  const [brands, materials, suppliers, units, countries, taxes] = await Promise.all([
+    prisma.brand.findMany({ where: { id: { in: refIds("brandId") } } }),
+    prisma.material.findMany({ where: { id: { in: refIds("materialId") } } }),
+    prisma.supplier.findMany({ where: { id: { in: refIds("supplierId") } } }),
+    prisma.unit.findMany({ where: { id: { in: refIds("unitId") } } }),
+    prisma.country.findMany({ where: { id: { in: refIds("countryId") } } }),
+    prisma.tax.findMany({ where: { id: { in: refIds("taxId") } } }),
+  ]);
+  const attributeIds = [...new Set(products.flatMap((p) => ((p as { customValues?: { attributeId?: number }[] }).customValues ?? []).map((cv) => cv.attributeId).filter((v): v is number => typeof v === "number")))];
+  const customAttributes = attributeIds.length ? await prisma.customAttribute.findMany({ where: { id: { in: attributeIds } } }) : [];
+
   entries.push({
     name: "products.json",
     data: Buffer.from(
       JSON.stringify(
         {
-          schema: "nassim-products-backup/1",
+          schema: "nassim-products-backup/2",
           exportedAt,
           counts: { dbProducts: dbCount, exportedProducts: products.length },
           products,
+          categories,
+          subcategories,
+          departments,
+          sections,
+          brands,
+          materials,
+          suppliers,
+          units,
+          countries,
+          taxes,
+          customAttributes,
         },
         null,
         1,
@@ -132,10 +171,15 @@ export async function GET() {
       JSON.stringify(
         {
           type: "products",
+          schemaVersion: 2,
           exportedAt,
           counts: {
             dbProducts: dbCount,
             exportedProducts: products.length,
+            categories: categories.length,
+            subcategories: subcategories.length,
+            departments: departments.length,
+            sections: sections.length,
             images: imageManifest.length,
             missingImages: missingImages.length,
           },

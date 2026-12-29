@@ -18,6 +18,15 @@ const args = process.argv.slice(2);
 const ageIdx = args.indexOf("--max-age-hours");
 const MAX_AGE = ageIdx > -1 ? Number(args[ageIdx + 1]) : 26;
 const NL = String.fromCharCode(10);
+function listFilesRecursiveSync(dir, out = []) {
+  for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, f.name);
+    if (f.isDirectory()) listFilesRecursiveSync(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
 
 // severity model
 let critical = 0, warnings = 0;
@@ -39,8 +48,16 @@ function lastMarker(logFile, marker) {
   return null;
 }
 function lastFailed(logFile) {
+  // Only report a failure that is NEWER than the most recent success of the
+  // same operation — historical failures already followed by a good run are
+  // resolved and must not look like live problems.
   const lines = readLines(logFile);
-  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].includes("FAILED:")) return lines[i];
+  let lastSuccessIdx = -1, lastFailIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/backup COMPLETE|IMAGE BACKUP COMPLETE/.test(lines[i])) lastSuccessIdx = i;
+    if (lines[i].includes("FAILED:")) lastFailIdx = i;
+  }
+  if (lastFailIdx > lastSuccessIdx) return lines[lastFailIdx];
   return null;
 }
 function ageOf(line) {
@@ -113,7 +130,7 @@ if (img && !img.hasSidecar) crit(`newest image archive missing SHA-256 sidecar: 
 if (img && (Date.now() - img.mtime) / 3600000 > MAX_AGE) warn(`newest image archive older than ${MAX_AGE} h`);
 if (!img) warn("no image archive");
 console.log(`Newest image archive: ${img ? `${img.file} (${(img.size / 1e6).toFixed(1)} MB, sidecar ${img.hasSidecar ? "OK" : "MISSING"})` : "NONE"}`);
-const manifests = (await fsp.readdir(BACKUP_DIR)).filter((f) => f.endsWith(".manifest.json")).length;
+const manifests = listFilesRecursiveSync(BACKUP_DIR).filter((f) => f.endsWith(".manifest.json")).length;
 console.log(`Backup manifests on file: ${manifests}`);
 
 // ---- latest restore-test status ----

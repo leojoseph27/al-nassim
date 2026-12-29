@@ -39,6 +39,16 @@ const DEST_DIR = "C:\\AL-NASSIM-Backup-Test\\database";
 const LOG_DIR = "C:\\AL-NASSIM-Backup-Test\\logs";
 const LOCK_FILE = "C:\\AL-NASSIM-Backup-Test\\sync.lock";
 const ARCHIVE_RE = /^nassim-(?:weekly-|monthly-)?\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.dump\.enc$/;
+async function collectArchiveFiles(dir, out = []) {
+  for (const f of await fsp.readdir(dir).catch(() => [])) {
+    const full = path.join(dir, f);
+    const st = await fsp.stat(full).catch(() => null);
+    if (st?.isDirectory()) await collectArchiveFiles(full, out);
+    else if (st?.isFile() && ARCHIVE_RE.test(f)) out.push(full);
+  }
+  return out;
+}
+
 const FRESH_MINUTES = 5; // fresh-write guard
 const MIN_SIZE = 1024;   // real archives are ~146 KB
 
@@ -182,19 +192,18 @@ async function main() {
   try {
     fs.mkdirSync(destDir, { recursive: true });
 
-    // 1. Candidate archives, newest first.
-    const names = (await fsp.readdir(sourceDir)).filter((f) => ARCHIVE_RE.test(f));
+    // 1. Candidate archives, newest first (recursive: hierarchical layout).
+    const names = (await collectArchiveFiles(sourceDir));
     if (names.length === 0) {
       log(`SYNC FAILED: no archives matching the expected format in ${sourceDir}`);
       process.exitCode = 1;
       return;
     }
     const candidates = [];
-    for (const f of names) {
-      const full = path.join(sourceDir, f);
+    for (const full of names) {
       try {
         const st = await fsp.stat(full);
-        candidates.push({ name: f, full, mtimeMs: st.mtimeMs, size: st.size });
+        candidates.push({ name: path.basename(full), full, mtimeMs: st.mtimeMs, size: st.size });
       } catch { /* vanished mid-scan — ignore */ }
     }
     candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);

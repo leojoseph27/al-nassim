@@ -46,12 +46,22 @@ async function loadConfig() {
   return c;
 }
 
+async function collectRecursive(dir, pred, out = []) {
+  for (const f of await fsp.readdir(dir).catch(() => [])) {
+    const full = path.join(dir, f);
+    const st = await fsp.stat(full).catch(() => null);
+    if (st?.isDirectory()) await collectRecursive(full, pred, out);
+    else if (st?.isFile() && pred(f)) out.push(full);
+  }
+  return out;
+}
+
 async function latestGeneration(sourceDir, minSizes) {
-  const db = (await fsp.readdir(sourceDir)).filter((f) => /^nassim-\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f)).sort().pop();
+  const db = (await collectRecursive(sourceDir, (f) => /^nassim-\d{4}-\d{2}-\d{2}.*\.dump\.enc$/.test(f))).sort().pop();
   if (!db) throw new Error("source incomplete: no database archive");
   const dbBase = db.replace(/\.dump\.enc$/, "");
   const files = { archive: db, sidecar: db + ".sha256", manifest: dbBase + ".manifest.json" };
-  const images = (await fsp.readdir(sourceDir)).filter((f) => /^nassim-images-.*\.img\.enc$/.test(f)).sort().pop();
+  const images = (await collectRecursive(sourceDir, (f) => /^nassim-images-.*\.img\.enc$/.test(f))).sort().pop();
   if (!images) throw new Error("source incomplete: no image archive");
   const imgBase = images.replace(/\.img\.enc$/, "");
   const imgFiles = { archive: images, sidecar: images + ".sha256", manifest: imgBase + ".img.manifest.json" };

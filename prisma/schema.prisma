@@ -684,6 +684,82 @@ model Notification {
   @@index([orderId])
 }
 
+// ---------------------------------------------------------------------------
+// Backup job queue (platform-independent scheduler migration, 2026-12-27).
+// Durable state for the application-level backup scheduler/worker. The
+// AUTHORITATIVE schedule configuration remains backup-schedule.json
+// (env: BACKUP_SCHEDULE_FILE); these tables record what was enqueued, run,
+// retried and verified — never the schedule itself.
+// ---------------------------------------------------------------------------
+
+/// One row per (operation, period). The row is reused across retries of the
+/// same period, so (op, periodKey) uniqueness is the duplicate-execution guard.
+model BackupJob {
+  id           Int       @id @default(autoincrement())
+  op           String // imageBackup|sync|dailyBackup|alert|weeklyBackup|restoreTest|monthlyBackup
+  periodKey    String // day:YYYY-MM-DD | week:YYYY-MM-DD | month:YYYY-MM
+  tier         String    @default("daily") // daily|weekly|monthly (backup tier argument)
+  status       String    @default("pending") // pending|running|succeeded|failed|skipped
+  scheduledFor DateTime // first due moment (Asia/Kuwait local, stored UTC)
+  attempts     Int       @default(0)
+  maxAttempts  Int       @default(3)
+  claimedBy    String? // worker identity host:pid
+  claimedAt    DateTime ?
+  leaseUntil   DateTime? // crash recovery: worker must renew or lose the lease
+  startedAt    DateTime ?
+  finishedAt   DateTime ?
+  durationMs   Int?
+  exitCode     Int?
+  error        String? // meaningful short failure reason
+  outputTail   String? // last output lines from the backup script
+  archiveFile  String? // actual archive produced (relative to backup dir)
+  archiveBytes BigInt? // actual size from the filesystem
+  verified     String? // sha256/gcm/manifest verification summary from the script
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  events BackupJobEvent[]
+
+  @@unique([op, periodKey])
+  @@index([status, scheduledFor])
+  @@index([op, createdAt])
+}
+
+/// Append-only lifecycle events for each job (audit + UI history).
+model BackupJobEvent {
+  id     Int       @id @default(autoincrement())
+  jobId  Int
+  job    BackupJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  phase  String // enqueued|claimed|started|succeeded|failed|retry|lease_lost|skipped
+  detail String    @default("")
+  at     DateTime  @default(now())
+
+  @@index([jobId])
+  @@index([at])
+}
+
+/// Heartbeat/state rows for the long-running scheduler and worker processes.
+/// UI health derives from lastBeatAt — never from an environment flag.
+model BackupRuntime {
+  id            Int       @id @default(autoincrement())
+  kind          String // scheduler|worker
+  instance      String // host:pid:startedAtMs
+  pid           Int
+  host          String
+  mode          String    @default("all") // scheduler|worker|all
+  startedAt     DateTime  @default(now())
+  lastBeatAt    DateTime  @default(now())
+  lastTickAt    DateTime ?
+  lastConfigAt  DateTime? // schedule file mtime last seen loaded (pickup confirmation)
+  configSavedAt String? // savedAt value last loaded from the schedule file
+  version       String    @default("")
+  exitedAt      DateTime ?
+  exitReason    String?
+
+  @@unique([kind, instance])
+  @@index([kind, lastBeatAt])
+}
+
 model PasswordResetToken {
   id        Int      @id @default(autoincrement())
   userId    Int

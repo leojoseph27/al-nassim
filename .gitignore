@@ -139,3 +139,21 @@ scripts/backup/*.dump
 
 # Backup/DR operational reports and task exports — kept locally on V:, not published to GitHub
 /docs/backup/
+
+# ===== 2026-12-28 cleanup =====
+# Local acceptance/Playwright evidence captures (screenshots, results JSONs).
+# Contains admin-session.json with a LIVE admin session token — never commit.
+scripts/backup/full-acceptance-evidence/
+scripts/backup/playwright-evidence/
+scripts/backup/redesign-evidence/
+# Windows Task Scheduler XML exports backed up before scheduler migration
+scripts/backup/task-scheduler-backup-*/
+# Temp patch/scratch scripts used during acceptance runs
+scripts/backup/.tmp-*.mjs
+# Local-only test/audit scripts, one-shot ops scripts, retired tooling, and
+# cleanup reports (moved out of scripts/backup on 2026-12-28; never push)
+scripts/backup/_local-testing/
+
+# ZIP export/import audit working area — test archives, evidence, session tokens; never push
+scripts/backup/zip-audit/
+/import
